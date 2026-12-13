@@ -11,6 +11,10 @@ service-v5/data/transfer-backups/
 service-v5/data/cache/
 service-v5/data/media-cache/
 
+# 大体积离线目录快照（由 GitHub Actions 自动发布至 catalog-latest Release，应用内一键热更新）
+service-v5/data/catalog.jsonl
+service-v5/data/catalog-manifest.json
+
 # 编译产物与随包大体积二进制
 VNDB-WPF.exe
 VNDB-WPF-*.exe

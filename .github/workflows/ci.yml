@@ -15,6 +15,6 @@ jobs:
           node-version: '22'
       - name: Syntax check all JS/MJS/CJS files
         run: |
-          find service-v5 tests -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \) -print0 | xargs -0 -n1 node --check
+          find service-v5 tests tools -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \) -print0 | xargs -0 -n1 node --check
       - name: Run smoke tests
         run: node tests/smoke.mjs

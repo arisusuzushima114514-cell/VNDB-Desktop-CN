@@ -27,10 +27,40 @@ jobs:
           node-version: '22'
           architecture: 'x64'
 
+      - name: Fetch latest offline catalog snapshot from catalog-latest Release
+        shell: pwsh
+        run: |
+          $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/catalog-latest"
+          $tmp = Join-Path $env:RUNNER_TEMP "catalog-dl"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+
+          $manifestPath = Join-Path $tmp "catalog-manifest.json"
+          Invoke-WebRequest -Uri "$base/catalog-manifest.json" -OutFile $manifestPath
+          $manifest = Get-Content $manifestPath -Raw -Encoding utf8 | ConvertFrom-Json
+          Write-Host "Fetched catalog-latest manifest: version=$($manifest.version), vnCount=$($manifest.vnCount)"
+
+          foreach ($name in @('catalog.jsonl.gz', 'tags.json.gz', 'home-top.json')) {
+            $outFile = Join-Path $tmp $name
+            Invoke-WebRequest -Uri "$base/$name" -OutFile $outFile
+            $expected = $manifest.files.PSObject.Properties[$name].Value.sha256
+            if ($expected) {
+              $actual = (Get-FileHash -Path $outFile -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actual -ne $expected) {
+                throw "SHA-256 mismatch for $name (expected $expected, got $actual)"
+              }
+            }
+          }
+
+          node -e "const fs=require('fs'),z=require('zlib'),p=require('path'); const d=process.argv[1],t=process.argv[2]; fs.writeFileSync(p.join(t,'catalog.jsonl'),z.gunzipSync(fs.readFileSync(p.join(d,'catalog.jsonl.gz')))); fs.writeFileSync(p.join(t,'tags.json'),z.gunzipSync(fs.readFileSync(p.join(d,'tags.json.gz'))));" $tmp "service-v5\data"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to decompress catalog snapshot" }
+          Copy-Item (Join-Path $tmp "home-top.json") "service-v5\data\home-top.json" -Force
+          Copy-Item $manifestPath "service-v5\data\catalog-manifest.json" -Force
+          Get-Item "service-v5\data\catalog.jsonl", "service-v5\data\tags.json", "service-v5\data\home-top.json" | Select-Object Name, Length
+
       - name: Run syntax checks and smoke tests
         shell: pwsh
         run: |
-          $js = Get-ChildItem service-v5, tests -Recurse -Include *.js,*.mjs,*.cjs | Select-Object -ExpandProperty FullName
+          $js = Get-ChildItem service-v5, tests, tools -Recurse -Include *.js,*.mjs,*.cjs | Select-Object -ExpandProperty FullName
           foreach ($f in $js) {
             node --check $f
             if ($LASTEXITCODE -ne 0) { throw "Syntax check failed: $f" }
@@ -74,6 +104,7 @@ jobs:
 
           # Copy service-v5 including bundled portable node.exe (zero private user data)
           Copy-Item 'service-v5' "$pkgDir\service-v5" -Recurse -Force
+          Remove-Item "$pkgDir\service-v5\data\catalog-sample.jsonl" -ErrorAction SilentlyContinue
           $nodeExe = (Get-Command node).Source
           Copy-Item $nodeExe "$pkgDir\service-v5\node.exe" -Force
 
@@ -117,6 +148,7 @@ jobs:
             "- 深色沉浸 / 清爽浅色双主题 + 原生 Windows 托盘后台常驻",
             "- 高可靠本地图片代理与持久缓存（自动适配系统代理 / Clash / 直连切换）",
             "- 61,000+ 离线目录毫秒检索 + VNDB 实时全库筛选，评分与票数直出",
+            "- 离线目录每月自动从 VNDB 官方 Dump 更新发布至 `catalog-latest`，应用内一键校验并热更新（无需重启）",
             "- 个人游玩档案（评分/路线/笔记/JSON & CSV 导出导入）、收藏夹（导入导出）与本地 MMR 口味推荐引擎"
           ) -join "`n"
           Set-Content -Path $notesFile -Value $notes -Encoding utf8

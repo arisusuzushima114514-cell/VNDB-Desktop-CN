@@ -121,8 +121,13 @@ try {
   console.log('[PASS] static assets & session auth');
 
   const home = await (await fetch(`${base}/api/home`, { headers: { Cookie: cookie } })).json();
-  assert.ok(home.catalogCount > 60000);
+  assert.ok(home.catalogCount >= 20, `expected catalogCount >= 20, got ${home.catalogCount}`);
   assert.ok(home.top.length >= 6);
+
+  const catStatus = await (await fetch(`${base}/api/catalog/status`)).json();
+  assert.ok(catStatus.vnCount >= 20);
+  assert.ok(['user-updated', 'bundled', 'sample'].includes(catStatus.source));
+  console.log(`[PASS] catalog status (${catStatus.source}, ${catStatus.vnCount} VNs)`);
 
   const badEnc = await fetch(`${base}/api/vn/%E0%A4%A`, { headers: { Cookie: cookie } });
   assert.equal(badEnc.status, 400);

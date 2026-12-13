@@ -18,12 +18,17 @@ export class ReadingLocalizer extends Localizer {
     super({ translateCached: () => ({ map: new Map(), missing: [] }) });
     this.reading = translator;
     this.catalogRow = catalogRow || (() => null);
+    this.tagLabelsFile = tagLabelsFile;
     this.tags = new ReadingTags({ tagsFile, tagLabelsFile });
     let raw = {};
     try { if (glossaryFile) raw = JSON.parse(fs.readFileSync(glossaryFile, 'utf8')); }
     catch { /* dim unknown terms to their original instead of guessing */ }
     this.glossary = Object.fromEntries(['traits', 'terms'].map(domain => [domain,
       new Map(Object.entries(raw[domain] || {}).filter(([k, v]) => !k.startsWith('_') && clean(v)).map(([k, v]) => [norm(k), v.trim()]))]));
+  }
+
+  reloadTags(tagsFile) {
+    this.tags = new ReadingTags({ tagsFile, tagLabelsFile: this.tagLabelsFile });
   }
 
   label(domain, name) {

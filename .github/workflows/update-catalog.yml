@@ -1,0 +1,108 @@
+name: Update Offline Catalog Snapshot
+
+on:
+  schedule:
+    # 每月 1 日 UTC 04:00 自动从 VNDB 官方公开 Dump 生成最新离线目录快照
+    - cron: '0 4 1 * *'
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - 'tools/build-catalog-from-dump.mjs'
+      - '.github/workflows/update-catalog.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish-catalog:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install zstd and download official VNDB database dump
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd
+          mkdir -p "$RUNNER_TEMP/vndb-dump" "$RUNNER_TEMP/catalog-out"
+          curl -fL --retry 3 --retry-delay 5 \
+            -o "$RUNNER_TEMP/vndb-db-latest.tar.zst" \
+            https://dl.vndb.org/dump/vndb-db-latest.tar.zst
+          tar --use-compress-program=unzstd -xf "$RUNNER_TEMP/vndb-db-latest.tar.zst" -C "$RUNNER_TEMP/vndb-dump"
+          rm -f "$RUNNER_TEMP/vndb-db-latest.tar.zst"
+          echo "=== Extracted db headers ==="
+          for h in vn vn_titles vn_length_votes tags tags_vn producers releases_producers releases_vn; do
+            if [ -f "$RUNNER_TEMP/vndb-dump/db/${h}.header" ]; then
+              printf "%-20s : %s\n" "$h" "$(cat "$RUNNER_TEMP/vndb-dump/db/${h}.header")"
+            fi
+          done
+
+      - name: Build lightweight catalog snapshot artifacts
+        run: |
+          node --check tools/build-catalog-from-dump.mjs
+          node tools/build-catalog-from-dump.mjs "$RUNNER_TEMP/vndb-dump" "$RUNNER_TEMP/catalog-out"
+          ls -lh "$RUNNER_TEMP/catalog-out"
+          cat "$RUNNER_TEMP/catalog-out/catalog-manifest.json"
+
+      - name: Verify built snapshot with smoke tests
+        run: |
+          cp "$RUNNER_TEMP/catalog-out/catalog.jsonl" service-v5/data/catalog.jsonl
+          cp "$RUNNER_TEMP/catalog-out/tags.json" service-v5/data/tags.json
+          cp "$RUNNER_TEMP/catalog-out/home-top.json" service-v5/data/home-top.json
+          cp "$RUNNER_TEMP/catalog-out/catalog-manifest.json" service-v5/data/catalog-manifest.json
+          node tests/smoke.mjs
+
+      - name: Publish rolling catalog-latest Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          OUT="$RUNNER_TEMP/catalog-out"
+          VERSION=$(node -e "console.log(JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).version)" "$OUT/catalog-manifest.json")
+          VN_COUNT=$(node -e "console.log(JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).vnCount)" "$OUT/catalog-manifest.json")
+          TAG_COUNT=$(node -e "console.log(JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).tagCount)" "$OUT/catalog-manifest.json")
+          BUILT_AT=$(node -e "console.log(JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).builtAt)" "$OUT/catalog-manifest.json")
+
+          cat > "$RUNNER_TEMP/catalog-notes.md" <<EOF
+          ## VNDB 离线作品目录自动快照（${VERSION}）
+
+          此 Release 为滚动数据通道，由 GitHub Actions 每月自动从 [VNDB 官方公开数据库转储](https://dl.vndb.org/dump/vndb-db-latest.tar.zst) 构建并更新。
+
+          - **快照版本**：\`${VERSION}\`（构建时间：\`${BUILT_AT}\`）
+          - **收录作品**：${VN_COUNT} 部
+          - **收录标签**：${TAG_COUNT} 个
+          - **应用内更新方式**：打开桌面客户端 → 「设置与备份」 → 「偏好设置」 → 点击 **检查目录更新 / 下载并热更新快照**（SHA-256 校验，无需重启）。
+          EOF
+
+          # 确保 catalog-latest 标签存在（指向当前提交）
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f catalog-latest
+          git push origin refs/tags/catalog-latest --force
+
+          if gh release view catalog-latest >/dev/null 2>&1; then
+            gh release upload catalog-latest \
+              "$OUT/catalog.jsonl.gz" \
+              "$OUT/tags.json.gz" \
+              "$OUT/home-top.json" \
+              "$OUT/catalog-manifest.json" \
+              --clobber
+            gh release edit catalog-latest \
+              --title "离线目录自动快照（${VERSION}）" \
+              --notes-file "$RUNNER_TEMP/catalog-notes.md" \
+              --latest=false
+          else
+            gh release create catalog-latest \
+              "$OUT/catalog.jsonl.gz" \
+              "$OUT/tags.json.gz" \
+              "$OUT/home-top.json" \
+              "$OUT/catalog-manifest.json" \
+              --title "离线目录自动快照（${VERSION}）" \
+              --notes-file "$RUNNER_TEMP/catalog-notes.md" \
+              --latest=false
+          fi

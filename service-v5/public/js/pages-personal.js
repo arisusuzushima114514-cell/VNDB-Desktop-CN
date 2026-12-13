@@ -1015,8 +1015,19 @@ export async function renderTransfer(app) {
    ========================================================================== */
 export async function renderSettings(app) {
   desktopHost.setTitle('偏好设置', app);
-  const health = await api.get('/api/health').catch(() => ({}));
+  const [health, catStatus] = await Promise.all([
+    api.get('/api/health').catch(() => ({})),
+    api.get('/api/catalog/status').catch(() => null),
+  ]);
   const s = state.settings;
+  const sourceLabel = (src) => {
+    if (src === 'user-updated') return '云端热更新快照';
+    if (src === 'bundled') return '随包内置快照';
+    if (src === 'sample') return '开发精简样本';
+    return '未就绪';
+  };
+  const fmtBytes = (n) => (typeof n === 'number' && n > 0 ? `${(n / 1048576).toFixed(1)} MB` : '—');
+  const fmtDate = (iso) => (iso ? String(iso).replace('T', ' ').slice(0, 16) : '—');
 
   app.innerHTML = `
     <div class="container" style="max-width:920px">
@@ -1067,6 +1078,31 @@ export async function renderSettings(app) {
       </div>
 
       <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h3 class="panel-title">离线作品目录快照</h3>
+            <div style="font-size:12.5px;color:var(--text-3);margin-top:2px">GitHub Actions 每月自动从 VNDB 官方数据库生成最新快照，应用内可随时一键热更新（无需重启）</div>
+          </div>
+          <span class="chip ${catStatus?.source === 'user-updated' ? 'emerald' : 'active'}">${esc(sourceLabel(catStatus?.source))}</span>
+        </div>
+        <div class="kv-list" style="margin-bottom:14px">
+          <div class="kv-item">
+            <span class="kv-k">当前快照版本</span>
+            <span class="kv-v"><strong>${esc(catStatus?.version || '—')}</strong> · 构建于 ${esc(fmtDate(catStatus?.builtAt))}</span>
+          </div>
+          <div class="kv-item">
+            <span class="kv-k">本地作品数量</span>
+            <span class="kv-v"><strong>${catStatus?.vnCount != null ? catStatus.vnCount.toLocaleString() : '—'}</strong> 部 · 磁盘体积 ${esc(fmtBytes(catStatus?.fileBytes))}</span>
+          </div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+          <button type="button" class="btn" id="btnCatCheck">检查目录更新</button>
+          <button type="button" class="btn btn-primary" id="btnCatUpdate">下载并热更新快照</button>
+          <span id="catUpdateMsg" style="font-size:12.5px;color:var(--text-2)"></span>
+        </div>
+      </div>
+
+      <div class="panel">
         <div class="panel-head"><h3 class="panel-title">运行状态与图片代理诊断</h3></div>
         <div class="kv-list">
           <div class="kv-item">
@@ -1084,6 +1120,55 @@ export async function renderSettings(app) {
         </div>
       </div>
     </div>`;
+
+  const catMsg = app.querySelector('#catUpdateMsg');
+  const btnCheck = app.querySelector('#btnCatCheck');
+  const btnUpdate = app.querySelector('#btnCatUpdate');
+
+  btnCheck.addEventListener('click', async () => {
+    btnCheck.disabled = true;
+    catMsg.textContent = '正在连接 GitHub Releases 检查最新目录快照…';
+    catMsg.style.color = 'var(--text-2)';
+    try {
+      const r = await api.get('/api/catalog/check');
+      const sizeMb = r.remote?.downloadBytes ? `${(r.remote.downloadBytes / 1048576).toFixed(1)} MB` : '';
+      if (r.hasUpdate) {
+        catMsg.textContent = `发现新版快照 ${r.remote.version}（${(r.remote.vnCount || 0).toLocaleString()} 部作品，约 ${sizeMb}），可点击右侧一键更新`;
+        catMsg.style.color = 'var(--emerald)';
+        toast(`发现新版目录快照 ${r.remote.version}`, 'ok');
+      } else {
+        catMsg.textContent = `已是最新快照（${r.remote.version}，共 ${(r.remote.vnCount || 0).toLocaleString()} 部作品）`;
+        catMsg.style.color = 'var(--text-2)';
+        toast('本地目录快照已是最新版本', 'info');
+      }
+    } catch (err) {
+      catMsg.textContent = '检查失败：' + err.message;
+      catMsg.style.color = 'var(--rose)';
+      toast('检查目录更新失败：' + err.message, 'err');
+    } finally {
+      btnCheck.disabled = false;
+    }
+  });
+
+  btnUpdate.addEventListener('click', async () => {
+    btnCheck.disabled = true;
+    btnUpdate.disabled = true;
+    catMsg.textContent = '正在下载、校验 SHA-256 并热重载离线目录（约 6–8 MB，请稍候）…';
+    catMsg.style.color = 'var(--text-2)';
+    try {
+      const r = await api.post('/api/catalog/update', {});
+      const v = r.manifest?.version || r.status?.version || '';
+      const cnt = r.status?.vnCount ?? r.manifest?.vnCount ?? 0;
+      toast(`离线目录已热更新至 ${v}（共 ${cnt.toLocaleString()} 部作品），无需重启！`, 'ok', 5000);
+      renderSettings(app);
+    } catch (err) {
+      catMsg.textContent = '更新失败：' + err.message;
+      catMsg.style.color = 'var(--rose)';
+      toast('更新目录快照失败：' + err.message, 'err', 4500);
+      btnCheck.disabled = false;
+      btnUpdate.disabled = false;
+    }
+  });
 
   app.querySelector('#setTray').addEventListener('change', async (e) => {
     await saveSettings({ minimizeToTray: e.target.checked });

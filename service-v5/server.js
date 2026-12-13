@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 import { FIELDS } from './src/vndb.js';
 import { ArchiveTransfer, readTransferBody } from './src/archive-transfer.mjs';
+import { CatalogUpdater } from './src/catalog-updater.mjs';
 import { MediaProxy } from './src/media-proxy.mjs';
 import { NativeKana } from './src/reading-kana.mjs';
 import { Translator } from './src/translate.js';
@@ -38,6 +39,18 @@ const MEDIA_CACHE_DIR = process.env.VNDB_MEDIA_CACHE_DIR
   ? path.resolve(process.env.VNDB_MEDIA_CACHE_DIR)
   : (process.env.VNDB_DATA_DIR ? path.join(path.dirname(DATA), 'media-cache') : path.join(DATA, 'media-cache'));
 const mediaProxy = new MediaProxy({ cacheDir: MEDIA_CACHE_DIR });
+let catalogRows;
+let catalogIndex;
+const catalogUpdater = new CatalogUpdater({
+  dataDir: DATA,
+  bundledDir: SNAPSHOTS,
+  onUpdated() {
+    catalogRows = null;
+    catalogIndex = null;
+    reco = null;
+    try { loc?.reloadTags(catalogUpdater.resolveFile('tags.json')); } catch { /* ignore */ }
+  },
+});
 const DESKTOP_SETTINGS_FILE = path.join(DATA, 'desktop-settings.json');
 const DEFAULT_DESKTOP_SETTINGS = {
   minimizeToTray: true,
@@ -158,16 +171,14 @@ function desktopArchiveTransfer() {
 setInterval(() => auth.sweep(), 60_000).unref();
 for (const w of CFG.warnings) console.warn('  [提醒] ' + w);
 
-let catalogRows;
 function catalog() {
   if (!catalogRows) {
-    catalogRows = loadCatalog(path.join(SNAPSHOTS, 'catalog.jsonl'));
+    catalogRows = loadCatalog(catalogUpdater.resolveFile('catalog.jsonl'));
     const index = new Map(catalogRows.map(r => [r.id,r]));
     for (const [alias,id] of Object.entries(loadAliasMap())) { const r = index.get(id); if (r) (r.searchAliases ||= []).push(alias); }
   }
   return catalogRows;
 }
-let catalogIndex;
 function classificationFor(vn, releases) { if (Array.isArray(vn.tags)) return classify(vn, releases); catalogIndex ||= new Map(catalog().map(r => [r.id,r])); return classify(catalogIndex.get(vn.id) || vn, releases); }
 
 /**
@@ -224,7 +235,7 @@ const vndb = new NativeKana({ cacheFile: path.join(DATA, 'cache', 'native-kana-v
 configureExtScore({ cacheFile: path.join(DATA, 'cache', 'extscores.json') });
 const loc = new ReadingLocalizer(reading, {
   glossaryFile: path.join(ROOT, 'data', 'glossary.json'),
-  tagsFile: path.join(ROOT, 'data', 'tags.json'),
+  tagsFile: catalogUpdater.resolveFile('tags.json'),
   tagLabelsFile: path.join(ROOT, 'data', 'reading-tag-labels.json'),
   catalogRow: id => (catalogIndex ||= new Map(catalog().map(r => [r.id, r]))).get(id),
 });
@@ -468,6 +479,7 @@ function normalizeSort(sort, hasQuery) {
 // 注意：这是**服务端**强制，前端隐藏不构成保护。
 const PUBLIC_API = new Set([
   'GET /api/health',
+  'GET /api/catalog/status',
   'GET /api/home',
   'GET /api/browse',
   'GET /api/media',
@@ -727,7 +739,7 @@ const routes = {
   'GET /api/home': async (ctx) => {
     let topItems = [];
     try {
-      const raw = JSON.parse(fs.readFileSync(path.join(SNAPSHOTS, 'home-top.json'), 'utf8'));
+      const raw = JSON.parse(fs.readFileSync(catalogUpdater.resolveFile('home-top.json'), 'utf8'));
       if (Array.isArray(raw?.items)) topItems = raw.items;
     } catch { /* fallback below */ }
     if (!topItems.length) topItems = browseRows(catalog(), { sort: 'rating', results: 12 }).items;
@@ -752,7 +764,13 @@ const routes = {
   'GET /api/desktop/settings': async () => loadDesktopSettings(),
   'POST /api/desktop/settings': async (ctx) => saveDesktopSettings(ctx.body || {}),
   'GET /api/browse': async ctx => browseRows(catalog(), ctx.query),
-  'GET /api/health': async () => ({ ok: true, app: 'vndb-cn', desktopMode: DESKTOP_MODE, features: ['favorites', 'media-proxy', 'desktop-settings'], translator: { ...transport.health(), ...reading.health() }, vndb: vndb.health(), media: mediaProxy.health() }),
+  'GET /api/health': async () => ({ ok: true, app: 'vndb-cn', desktopMode: DESKTOP_MODE, features: ['favorites', 'media-proxy', 'desktop-settings', 'catalog-updater'], catalog: catalogUpdater.status({ vnCount: catalog().length }), translator: { ...transport.health(), ...reading.health() }, vndb: vndb.health(), media: mediaProxy.health() }),
+  'GET /api/catalog/status': async () => catalogUpdater.status({ vnCount: catalog().length }),
+  'GET /api/catalog/check': async () => catalogUpdater.check({ vnCount: catalog().length }),
+  'POST /api/catalog/update': async () => {
+    const res = await catalogUpdater.update();
+    return { ...res, status: catalogUpdater.status({ vnCount: catalog().length }) };
+  },
 
   /**
    * 后台翻译队列的进度。
@@ -1439,8 +1457,8 @@ async function getRecommender(force = false) {
   const generation = archiveGeneration;
   const loaded = await loadRecommender({
     playedFile: playedFile(),
-    catalogFile: path.join(SNAPSHOTS, 'catalog.jsonl'),
-    tagsFile: path.join(SNAPSHOTS, 'tags.json'),
+    catalogFile: catalogUpdater.resolveFile('catalog.jsonl'),
+    tagsFile: catalogUpdater.resolveFile('tags.json'),
   });
   archiveTransfer?.assertReady();
   if (generation !== archiveGeneration) return getRecommender(force);
