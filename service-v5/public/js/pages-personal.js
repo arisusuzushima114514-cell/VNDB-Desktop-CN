@@ -42,12 +42,26 @@ function writeSavedPlayedDir(v) {
   try { localStorage.setItem('vndb-played-dir', v); } catch { /* ignore */ }
 }
 
+function readSavedPlayedView() {
+  try { return localStorage.getItem('vndb-played-view') === 'grid' ? 'grid' : 'list'; }
+  catch { return 'list'; }
+}
+function writeSavedPlayedView(v) {
+  try { localStorage.setItem('vndb-played-view', v); } catch { /* ignore */ }
+}
+
 /* ==========================================================================
    1. 游玩档案 (#/played)
    ========================================================================== */
 export async function renderPlayed(app, { keepState = false } = {}) {
   desktopHost.setTitle('游玩档案', app);
-  const ui = playedUiState.get(app) || { keyword: '', sortBy: readSavedPlayedSort(), sortDir: readSavedPlayedDir(), histOpen: false };
+  const ui = playedUiState.get(app) || {
+    keyword: '',
+    sortBy: readSavedPlayedSort(),
+    sortDir: readSavedPlayedDir(),
+    viewMode: readSavedPlayedView(),
+    histOpen: false,
+  };
   playedUiState.set(app, ui);
   const savedScroll = keepState ? app.scrollTop : 0;
 
@@ -85,6 +99,7 @@ export async function renderPlayed(app, { keepState = false } = {}) {
     });
 
     if (!list.length) {
+      container.className = '';
       container.innerHTML = `
         <div class="empty-state">
           <h3>${all.length ? '没有匹配的游玩记录' : '还没有游玩记录'}</h3>
@@ -93,6 +108,49 @@ export async function renderPlayed(app, { keepState = false } = {}) {
       return;
     }
 
+    if (ui.viewMode === 'grid') {
+      container.className = 'poster-grid played-poster-grid';
+      container.innerHTML = list.map((r) => {
+        const display = r.zhTitle || r.title || r.vn;
+        const commentPreview = (r.comments || []).join(' ').trim();
+        const routeTags = (r.routes || []).slice(0, 2).map((rt) => `<span class="tiny-tag">${esc(rt)}</span>`).join('');
+        const tooltip = [
+          display,
+          r.title && r.title !== display ? r.title : '',
+          r.score != null ? `个人评分：${r.score}` : '',
+          r.date ? `通关日期：${r.date}` : '',
+          commentPreview ? `评语：${commentPreview}` : '',
+        ].filter(Boolean).join('\n');
+        return `
+          <article class="poster-card" data-pvn="${esc(r.vn)}" data-open-vn="${esc(r.vn)}" data-open-title="${esc(display)}" title="${esc(tooltip)}">
+            <div class="poster-media loading">
+              <img data-src="${esc(r.image || '')}" data-title="${esc(display)}" data-id="${esc(r.vn)}" alt="${esc(display)}" loading="lazy" />
+              <div class="poster-scrim"></div>
+              <div class="poster-overlay-top">
+                <span class="score-pill ${ratingTier(r.score != null ? r.score * 10 : null)}">${r.score != null ? `★ ${r.score}` : '已玩'}</span>
+                ${r.rating != null ? `<span class="score-pill" style="opacity:.92">VNDB ${fmtRating(r.rating)}</span>` : '<span></span>'}
+              </div>
+              <div class="poster-badges-bottom">${routeTags}</div>
+              <div class="poster-quick-bar has-state">
+                <button type="button" class="mini-action" data-pop-vn="${esc(r.vn)}" data-pop-title="${esc(display)}" title="在顶部新标签页打开详情">＋</button>
+                <button type="button" class="mini-action is-played" data-edit-vn="${esc(r.vn)}" title="编辑个人评分与笔记">✎</button>
+              </div>
+            </div>
+            <div class="poster-body">
+              <div class="poster-title">${esc(display)}</div>
+              ${commentPreview ? `<div class="played-grid-comment">${esc(commentPreview)}</div>` : ''}
+              <div class="poster-meta">
+                <span>${esc(r.date || r.vn)}</span>
+                <button type="button" class="played-grid-edit" data-edit-vn="${esc(r.vn)}">编辑</button>
+              </div>
+            </div>
+          </article>`;
+      }).join('');
+      hydrateImages(container);
+      return;
+    }
+
+    container.className = 'list-stack';
     container.innerHTML = list.map((r) => {
       const display = r.zhTitle || r.title || r.vn;
       return `
@@ -171,6 +229,10 @@ export async function renderPlayed(app, { keepState = false } = {}) {
             <option value="title" ${ui.sortBy === 'title' ? 'selected' : ''}>按标题</option>
           </select>
           <button type="button" class="btn" id="playedSortDir" title="切换降序 / 升序">${ui.sortDir === 'asc' ? '↑ 升序' : '↓ 降序'}</button>
+          <div class="segmented" id="playedViewSeg" title="切换列表或九宫格海报墙">
+            <button type="button" class="${ui.viewMode === 'list' ? 'active' : ''}" data-pv="list">列表</button>
+            <button type="button" class="${ui.viewMode === 'grid' ? 'active' : ''}" data-pv="grid">九宫格</button>
+          </div>
         </div>
       </div>
 
@@ -201,6 +263,14 @@ export async function renderPlayed(app, { keepState = false } = {}) {
     writeSavedPlayedDir(ui.sortDir);
     e.currentTarget.textContent = ui.sortDir === 'asc' ? '↑ 升序' : '↓ 降序';
     renderList(listEl);
+  });
+  app.querySelectorAll('#playedViewSeg button').forEach((b) => {
+    b.addEventListener('click', () => {
+      ui.viewMode = b.dataset.pv === 'grid' ? 'grid' : 'list';
+      writeSavedPlayedView(ui.viewMode);
+      app.querySelectorAll('#playedViewSeg button').forEach((x) => x.classList.toggle('active', x.dataset.pv === ui.viewMode));
+      renderList(listEl);
+    });
   });
   app.querySelector('#btnAddPlayed').addEventListener('click', () => openQuickAddPlayedModal(() => renderPlayed(app, { keepState: true })));
 
@@ -245,19 +315,35 @@ export async function renderPlayed(app, { keepState = false } = {}) {
 
   listEl.addEventListener('click', (e) => {
     const pop = e.target.closest('[data-pop-vn]');
-    if (pop) { desktopHost.openTab(`#/vn/${pop.dataset.popVn}`, pop.dataset.popTitle); return; }
+    if (pop) {
+      e.preventDefault();
+      e.stopPropagation();
+      desktopHost.openTab(`#/vn/${pop.dataset.popVn}`, pop.dataset.popTitle);
+      return;
+    }
     const edit = e.target.closest('[data-edit-vn]');
     if (edit) {
+      e.preventDefault();
+      e.stopPropagation();
       const rec = all.find((x) => x.vn === edit.dataset.editVn);
       if (rec) openPlayedModal({ vn: rec.vn, title: rec.zhTitle || rec.title, existing: rec, onSaved: () => renderPlayed(app, { keepState: true }) });
       return;
     }
+    if (e.target.closest('a[href]')) return;
     const cover = e.target.closest('[data-open-vn]');
     if (cover) {
       const href = `#/vn/${cover.dataset.openVn}`;
-      if (e.ctrlKey || e.metaKey) desktopHost.openTab(href);
+      const title = cover.dataset.openTitle || '';
+      if (e.ctrlKey || e.metaKey || e.shiftKey) desktopHost.openTab(href, title);
       else desktopHost.navigate(href, app);
     }
+  });
+  listEl.addEventListener('auxclick', (e) => {
+    if (e.button !== 1) return;
+    const cover = e.target.closest('[data-open-vn]');
+    if (!cover) return;
+    e.preventDefault();
+    desktopHost.openTab(`#/vn/${cover.dataset.openVn}`, cover.dataset.openTitle || '', { background: true });
   });
 }
 
