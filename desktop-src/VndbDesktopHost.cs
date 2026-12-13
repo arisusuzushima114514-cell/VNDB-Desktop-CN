@@ -305,7 +305,6 @@ namespace VndbStudio
         private readonly string _initialHash;
         public bool IsPrimary { get; private set; }
         private bool _initialized;
-        private bool _restoring;
 
         public VndbWindow(DesktopHostApp host, string initialHash, string initialTitle, bool isPrimary, int cascadeIndex)
         {
@@ -372,23 +371,22 @@ namespace VndbStudio
             _host.NotifyMinimizedToTrayOnce();
         }
 
+        public void MinimizeToTaskbar()
+        {
+            ShowInTaskbar = true;
+            if (!IsVisible) Show();
+            WindowState = WindowState.Minimized;
+        }
+
         public void RestoreFromTray()
         {
-            _restoring = true;
-            try
-            {
-                ShowInTaskbar = true;
-                if (!IsVisible) Show();
-                if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-                Activate();
-                Topmost = true;
-                Topmost = false;
-                Focus();
-            }
-            finally
-            {
-                _restoring = false;
-            }
+            ShowInTaskbar = true;
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+            Topmost = true;
+            Topmost = false;
+            Focus();
         }
 
         public void ApplyTheme(bool dark)
@@ -487,17 +485,186 @@ namespace VndbStudio
 
         private void OnWindowClosing(object sender, CancelEventArgs e)
         {
-            if (IsPrimary && !_host.IsQuitting && _host.MinimizeToTray)
+            if (!IsPrimary || _host.IsQuitting) return;
+
+            string action = _host.CloseAction;
+            if (action == "ask")
+            {
+                e.Cancel = true;
+                bool remember;
+                string picked = CloseChoiceDialog.ShowChoice(this, _host.IsDarkTheme, _host.WindowIcon, out remember);
+                if (string.IsNullOrEmpty(picked)) return; // 用户点取消或 ESC，保持窗口打开
+                if (remember)
+                {
+                    _host.SetCloseAction(picked, true);
+                }
+                ExecuteCloseAction(picked);
+                return;
+            }
+
+            if (action == "tray")
             {
                 e.Cancel = true;
                 HideToTray();
             }
+            else if (action == "taskbar")
+            {
+                e.Cancel = true;
+                MinimizeToTaskbar();
+            }
+            // action == "exit" -> 允许正常关闭并退出
+        }
+
+        private void ExecuteCloseAction(string action)
+        {
+            if (action == "tray") HideToTray();
+            else if (action == "taskbar") MinimizeToTaskbar();
+            else if (action == "exit") _host.ShutdownApplication();
         }
 
         private void OnWindowClosed(object sender, EventArgs e)
         {
             try { _webView.Dispose(); } catch { }
             _host.OnWindowClosed(this);
+        }
+    }
+
+    internal static class CloseChoiceDialog
+    {
+        public static string ShowChoice(Window owner, bool dark, System.Windows.Media.ImageSource icon, out bool remember)
+        {
+            remember = false;
+            string result = null;
+            bool rememberChecked = false;
+
+            var bg = dark ? System.Windows.Media.Color.FromRgb(22, 26, 36) : System.Windows.Media.Color.FromRgb(250, 251, 254);
+            var fg = dark ? System.Windows.Media.Color.FromRgb(236, 240, 248) : System.Windows.Media.Color.FromRgb(22, 28, 42);
+            var muted = dark ? System.Windows.Media.Color.FromRgb(152, 162, 184) : System.Windows.Media.Color.FromRgb(96, 108, 130);
+            var cardBg = dark ? System.Windows.Media.Color.FromRgb(32, 38, 52) : System.Windows.Media.Color.FromRgb(238, 242, 249);
+            var border = dark ? System.Windows.Media.Color.FromRgb(56, 65, 86) : System.Windows.Media.Color.FromRgb(206, 214, 230);
+            var accent = System.Windows.Media.Color.FromRgb(99, 132, 255);
+            var danger = System.Windows.Media.Color.FromRgb(239, 83, 108);
+
+            var dlg = new Window
+            {
+                Title = "关闭 VNDB 视觉小说典藏馆",
+                Owner = owner,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                ResizeMode = ResizeMode.NoResize,
+                SizeToContent = SizeToContent.Height,
+                Width = 420,
+                ShowInTaskbar = false,
+                Background = new SolidColorBrush(bg),
+                Foreground = new SolidColorBrush(fg),
+                FontFamily = new System.Windows.Media.FontFamily("Microsoft YaHei UI, Segoe UI")
+            };
+            if (icon != null) dlg.Icon = icon;
+            dlg.SourceInitialized += (s, e) => NativeWin32.ApplyTitleBarTheme(dlg, dark);
+
+            var root = new System.Windows.Controls.StackPanel { Margin = new Thickness(22, 18, 22, 20) };
+
+            root.Children.Add(new System.Windows.Controls.TextBlock
+            {
+                Text = "关闭主窗口时希望如何处理？",
+                FontSize = 15,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(fg),
+                Margin = new Thickness(0, 0, 0, 4)
+            });
+            root.Children.Add(new System.Windows.Controls.TextBlock
+            {
+                Text = "提示：点击右上角最小化（—）会始终缩小到下方任务栏。",
+                FontSize = 12,
+                Foreground = new SolidColorBrush(muted),
+                Margin = new Thickness(0, 0, 0, 14)
+            });
+
+            Func<string, string, System.Windows.Media.Color, System.Windows.Media.Color, Action, System.Windows.Controls.Button> makeBtn =
+                (title, desc, fillColor, textColor, onClick) =>
+                {
+                    var sp = new System.Windows.Controls.StackPanel { HorizontalAlignment = HorizontalAlignment.Left };
+                    sp.Children.Add(new System.Windows.Controls.TextBlock
+                    {
+                        Text = title,
+                        FontSize = 13.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = new SolidColorBrush(textColor)
+                    });
+                    sp.Children.Add(new System.Windows.Controls.TextBlock
+                    {
+                        Text = desc,
+                        FontSize = 11.5,
+                        Foreground = new SolidColorBrush(textColor),
+                        Opacity = 0.82,
+                        Margin = new Thickness(0, 2, 0, 0)
+                    });
+                    var btn = new System.Windows.Controls.Button
+                    {
+                        Content = sp,
+                        HorizontalContentAlignment = HorizontalAlignment.Left,
+                        Padding = new Thickness(14, 10, 14, 10),
+                        Margin = new Thickness(0, 0, 0, 8),
+                        Background = new SolidColorBrush(fillColor),
+                        BorderBrush = new SolidColorBrush(border),
+                        BorderThickness = new Thickness(1),
+                        Cursor = System.Windows.Input.Cursors.Hand
+                    };
+                    btn.Click += (s, e) => { onClick(); dlg.DialogResult = true; };
+                    return btn;
+                };
+
+            root.Children.Add(makeBtn(
+                "缩小到下方任务栏",
+                "窗口最小化并保留在任务栏中，点击任务栏图标即刻恢复",
+                accent,
+                Colors.White,
+                () => { result = "taskbar"; }));
+
+            root.Children.Add(makeBtn(
+                "收进右下角系统托盘（后台运行）",
+                "隐藏任务栏图标，点击右下角托盘图标恢复或右键退出",
+                cardBg,
+                fg,
+                () => { result = "tray"; }));
+
+            root.Children.Add(makeBtn(
+                "完全关闭并退出程序",
+                "关闭窗口并彻底停止本地后台服务",
+                cardBg,
+                danger,
+                () => { result = "exit"; }));
+
+            var foot = new System.Windows.Controls.DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+            var chk = new System.Windows.Controls.CheckBox
+            {
+                Content = "记住我的选择，下次不再询问",
+                Foreground = new SolidColorBrush(muted),
+                VerticalAlignment = VerticalAlignment.Center,
+                FontSize = 12
+            };
+            chk.Checked += (s, e) => { rememberChecked = true; };
+            chk.Unchecked += (s, e) => { rememberChecked = false; };
+
+            var cancelBtn = new System.Windows.Controls.Button
+            {
+                Content = "取消",
+                Padding = new Thickness(14, 5, 14, 5),
+                Background = new SolidColorBrush(cardBg),
+                Foreground = new SolidColorBrush(fg),
+                BorderBrush = new SolidColorBrush(border),
+                BorderThickness = new Thickness(1),
+                IsCancel = true,
+                Cursor = System.Windows.Input.Cursors.Hand
+            };
+            System.Windows.Controls.DockPanel.SetDock(cancelBtn, System.Windows.Controls.Dock.Right);
+            foot.Children.Add(cancelBtn);
+            foot.Children.Add(chk);
+            root.Children.Add(foot);
+
+            dlg.Content = root;
+            dlg.ShowDialog();
+            remember = rememberChecked;
+            return result;
         }
     }
 
@@ -513,14 +680,18 @@ namespace VndbStudio
         private VndbWindow _primaryWindow;
         private Forms.NotifyIcon _trayIcon;
         private Icon _trayIconObj;
-        private Forms.ToolStripMenuItem _trayToggleItem;
+        private Forms.ToolStripMenuItem _trayAskItem;
+        private Forms.ToolStripMenuItem _trayTaskbarItem;
+        private Forms.ToolStripMenuItem _trayTrayItem;
+        private Forms.ToolStripMenuItem _trayExitItem;
         private readonly uint _taskbarCreatedMsg = NativeWin32.RegisterWindowMessage("TaskbarCreated");
         private int _cascadeCounter;
         private bool _trayHintShown;
 
         public DesktopBackend Backend { get; private set; }
         public System.Windows.Media.ImageSource WindowIcon { get; private set; }
-        public bool MinimizeToTray { get; private set; }
+        public string CloseAction { get; private set; }
+        public bool MinimizeToTray { get { return CloseAction == "tray"; } }
         public bool IsDarkTheme { get; private set; }
         public bool IsQuitting { get; private set; }
 
@@ -530,10 +701,16 @@ namespace VndbStudio
             _userDataDir = Path.Combine(appDir, "user-data");
             _dataDir = Path.Combine(_userDataDir, "data");
             _settingsFile = Path.Combine(_dataDir, "desktop-settings.json");
-            MinimizeToTray = true;
+            CloseAction = "ask";
             IsDarkTheme = true;
             LoadSettingsFromDisk();
             LoadIcon();
+        }
+
+        private static string NormalizeCloseAction(string raw)
+        {
+            if (raw == "tray" || raw == "taskbar" || raw == "exit" || raw == "ask") return raw;
+            return "ask";
         }
 
         private string ResolveIconFilePath()
@@ -587,13 +764,42 @@ namespace VndbStudio
                 var serializer = new JavaScriptSerializer();
                 var map = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(_settingsFile, Encoding.UTF8));
                 if (map == null) return;
-                if (map.ContainsKey("minimizeToTray") && map["minimizeToTray"] is bool) MinimizeToTray = (bool)map["minimizeToTray"];
+                if (map.ContainsKey("closeAction") && map["closeAction"] is string)
+                {
+                    CloseAction = NormalizeCloseAction((string)map["closeAction"]);
+                }
                 if (map.ContainsKey("theme") && map["theme"] is string) IsDarkTheme = !string.Equals((string)map["theme"], "light", StringComparison.OrdinalIgnoreCase);
             }
             catch { }
         }
 
-        private void SaveMinimizeToTrayToDisk()
+        public void SetCloseAction(string action, bool broadcast)
+        {
+            CloseAction = NormalizeCloseAction(action);
+            SyncTrayMenuChecks();
+            SaveCloseActionToDisk();
+            if (broadcast)
+            {
+                Application.Current.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    BroadcastMessage(new Dictionary<string, object>
+                    {
+                        { "type", "settingsUpdated" },
+                        { "settings", new Dictionary<string, object> { { "closeAction", CloseAction }, { "minimizeToTray", CloseAction == "tray" } } }
+                    });
+                }));
+            }
+        }
+
+        private void SyncTrayMenuChecks()
+        {
+            if (_trayAskItem != null) _trayAskItem.Checked = CloseAction == "ask";
+            if (_trayTaskbarItem != null) _trayTaskbarItem.Checked = CloseAction == "taskbar";
+            if (_trayTrayItem != null) _trayTrayItem.Checked = CloseAction == "tray";
+            if (_trayExitItem != null) _trayExitItem.Checked = CloseAction == "exit";
+        }
+
+        private void SaveCloseActionToDisk()
         {
             try
             {
@@ -605,8 +811,12 @@ namespace VndbStudio
                     try { map = serializer.Deserialize<Dictionary<string, object>>(File.ReadAllText(_settingsFile, Encoding.UTF8)); } catch { }
                 }
                 if (map == null) map = new Dictionary<string, object>();
-                map["minimizeToTray"] = MinimizeToTray;
-                File.WriteAllText(_settingsFile, serializer.Serialize(map), new UTF8Encoding(false));
+                map["closeAction"] = CloseAction;
+                map["minimizeToTray"] = CloseAction == "tray";
+                string tmp = _settingsFile + ".host.tmp";
+                File.WriteAllText(tmp, serializer.Serialize(map), new UTF8Encoding(false));
+                if (File.Exists(_settingsFile)) File.Delete(_settingsFile);
+                File.Move(tmp, _settingsFile);
             }
             catch { }
         }
@@ -727,25 +937,21 @@ namespace VndbStudio
 
             menu.Items.Add(new Forms.ToolStripSeparator());
 
-            _trayToggleItem = new Forms.ToolStripMenuItem("点关闭（×）时最小化到后台托盘")
-            {
-                CheckOnClick = true,
-                Checked = MinimizeToTray
-            };
-            _trayToggleItem.Click += (s, e) =>
-            {
-                MinimizeToTray = _trayToggleItem.Checked;
-                SaveMinimizeToTrayToDisk();
-                Application.Current.Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    BroadcastMessage(new Dictionary<string, object>
-                    {
-                        { "type", "settingsUpdated" },
-                        { "settings", new Dictionary<string, object> { { "minimizeToTray", MinimizeToTray } } }
-                    });
-                }));
-            };
-            menu.Items.Add(_trayToggleItem);
+            var closeMenu = new Forms.ToolStripMenuItem("点关闭（×）时的行为");
+            _trayAskItem = new Forms.ToolStripMenuItem("每次询问（推荐）");
+            _trayAskItem.Click += (s, e) => SetCloseAction("ask", true);
+            _trayTaskbarItem = new Forms.ToolStripMenuItem("缩小到下方任务栏");
+            _trayTaskbarItem.Click += (s, e) => SetCloseAction("taskbar", true);
+            _trayTrayItem = new Forms.ToolStripMenuItem("收进后台托盘");
+            _trayTrayItem.Click += (s, e) => SetCloseAction("tray", true);
+            _trayExitItem = new Forms.ToolStripMenuItem("完全关闭退出");
+            _trayExitItem.Click += (s, e) => SetCloseAction("exit", true);
+            closeMenu.DropDownItems.Add(_trayAskItem);
+            closeMenu.DropDownItems.Add(_trayTaskbarItem);
+            closeMenu.DropDownItems.Add(_trayTrayItem);
+            closeMenu.DropDownItems.Add(_trayExitItem);
+            SyncTrayMenuChecks();
+            menu.Items.Add(closeMenu);
 
             menu.Items.Add(new Forms.ToolStripSeparator());
 
@@ -832,10 +1038,15 @@ namespace VndbStudio
                 var settings = msg["settings"] as Dictionary<string, object>;
                 if (settings != null)
                 {
-                    if (settings.ContainsKey("minimizeToTray") && settings["minimizeToTray"] is bool)
+                    if (settings.ContainsKey("closeAction") && settings["closeAction"] is string)
                     {
-                        MinimizeToTray = (bool)settings["minimizeToTray"];
-                        if (_trayToggleItem != null) _trayToggleItem.Checked = MinimizeToTray;
+                        CloseAction = NormalizeCloseAction((string)settings["closeAction"]);
+                        SyncTrayMenuChecks();
+                    }
+                    else if (settings.ContainsKey("minimizeToTray") && settings["minimizeToTray"] is bool)
+                    {
+                        CloseAction = (bool)settings["minimizeToTray"] ? "tray" : "exit";
+                        SyncTrayMenuChecks();
                     }
                     if (settings.ContainsKey("theme") && settings["theme"] is string)
                     {

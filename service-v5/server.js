@@ -53,8 +53,10 @@ const catalogUpdater = new CatalogUpdater({
   },
 });
 const DESKTOP_SETTINGS_FILE = path.join(DATA, 'desktop-settings.json');
+const VALID_CLOSE_ACTIONS = new Set(['ask', 'taskbar', 'tray', 'exit']);
 const DEFAULT_DESKTOP_SETTINGS = {
-  minimizeToTray: true,
+  closeAction: 'ask',
+  minimizeToTray: false,
   theme: 'dark',
   blurAdult: true,
   defaultScope: 'local',
@@ -65,8 +67,10 @@ function loadDesktopSettings() {
     if (!fs.existsSync(DESKTOP_SETTINGS_FILE)) return { ...DEFAULT_DESKTOP_SETTINGS };
     const raw = JSON.parse(fs.readFileSync(DESKTOP_SETTINGS_FILE, 'utf8'));
     if (!raw || typeof raw !== 'object') return { ...DEFAULT_DESKTOP_SETTINGS };
+    const closeAction = VALID_CLOSE_ACTIONS.has(raw.closeAction) ? raw.closeAction : DEFAULT_DESKTOP_SETTINGS.closeAction;
     return {
-      minimizeToTray: typeof raw.minimizeToTray === 'boolean' ? raw.minimizeToTray : DEFAULT_DESKTOP_SETTINGS.minimizeToTray,
+      closeAction,
+      minimizeToTray: closeAction === 'tray',
       theme: raw.theme === 'light' ? 'light' : 'dark',
       blurAdult: typeof raw.blurAdult === 'boolean' ? raw.blurAdult : DEFAULT_DESKTOP_SETTINGS.blurAdult,
       defaultScope: raw.defaultScope === 'vndb' ? 'vndb' : 'local',
@@ -78,13 +82,19 @@ function loadDesktopSettings() {
 }
 function saveDesktopSettings(patch = {}) {
   const next = { ...loadDesktopSettings() };
-  if (typeof patch.minimizeToTray === 'boolean') next.minimizeToTray = patch.minimizeToTray;
+  if (VALID_CLOSE_ACTIONS.has(patch.closeAction)) {
+    next.closeAction = patch.closeAction;
+    next.minimizeToTray = next.closeAction === 'tray';
+  } else if (typeof patch.minimizeToTray === 'boolean') {
+    next.closeAction = patch.minimizeToTray ? 'tray' : 'exit';
+    next.minimizeToTray = patch.minimizeToTray;
+  }
   if (patch.theme === 'light' || patch.theme === 'dark') next.theme = patch.theme;
   if (typeof patch.blurAdult === 'boolean') next.blurAdult = patch.blurAdult;
   if (patch.defaultScope === 'local' || patch.defaultScope === 'vndb') next.defaultScope = patch.defaultScope;
   if (patch.viewMode === 'grid' || patch.viewMode === 'list') next.viewMode = patch.viewMode;
   fs.mkdirSync(path.dirname(DESKTOP_SETTINGS_FILE), { recursive: true });
-  const tmp = DESKTOP_SETTINGS_FILE + '.tmp';
+  const tmp = DESKTOP_SETTINGS_FILE + '.' + process.pid + '.' + Date.now() + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', 'utf8');
   fs.renameSync(tmp, DESKTOP_SETTINGS_FILE);
   return next;

@@ -147,7 +147,15 @@ try {
   const appVer = await (await fetch(`${base}/api/app/version`)).json();
   assert.ok(/^\d+\.\d+\.\d+/.test(appVer.appVersion));
   assert.equal(appVer.canHotRestart, true);
-  console.log(`[PASS] catalog status (${catStatus.source}, ${catStatus.vnCount} VNs) & app version (v${appVer.appVersion})`);
+  const set0 = await (await fetch(`${base}/api/desktop/settings`, { headers: { Cookie: cookie } })).json();
+  assert.equal(set0.closeAction, 'ask');
+  const set1 = await (await fetch(`${base}/api/desktop/settings`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ closeAction: 'taskbar' }),
+  })).json();
+  assert.equal(set1.closeAction, 'taskbar');
+  console.log(`[PASS] catalog status (${catStatus.source}, ${catStatus.vnCount} VNs), app version (v${appVer.appVersion}), closeAction settings`);
 
   const badEnc = await fetch(`${base}/api/vn/%E0%A4%A`, { headers: { Cookie: cookie } });
   assert.equal(badEnc.status, 400);

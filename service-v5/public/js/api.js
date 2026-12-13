@@ -4,7 +4,8 @@
 
 export const state = {
   settings: {
-    minimizeToTray: true,
+    closeAction: 'ask',
+    minimizeToTray: false,
     theme: document.documentElement.getAttribute('data-theme') || 'dark',
     blurAdult: true,
     defaultScope: 'local',
