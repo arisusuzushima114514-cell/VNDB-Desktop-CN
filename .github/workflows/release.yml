@@ -34,14 +34,15 @@ jobs:
           $tmp = Join-Path $env:RUNNER_TEMP "catalog-dl"
           New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
+          $bust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
           $manifestPath = Join-Path $tmp "catalog-manifest.json"
-          Invoke-WebRequest -Uri "$base/catalog-manifest.json" -OutFile $manifestPath
+          Invoke-WebRequest -Uri "$base/catalog-manifest.json?t=$bust" -OutFile $manifestPath
           $manifest = Get-Content $manifestPath -Raw -Encoding utf8 | ConvertFrom-Json
           Write-Host "Fetched catalog-latest manifest: version=$($manifest.version), vnCount=$($manifest.vnCount)"
 
           foreach ($name in @('catalog.jsonl.gz', 'tags.json.gz', 'home-top.json')) {
             $outFile = Join-Path $tmp $name
-            Invoke-WebRequest -Uri "$base/$name" -OutFile $outFile
+            Invoke-WebRequest -Uri "$base/$name`?t=$bust" -OutFile $outFile
             $expected = $manifest.files.PSObject.Properties[$name].Value.sha256
             if ($expected) {
               $actual = (Get-FileHash -Path $outFile -Algorithm SHA256).Hash.ToLowerInvariant()

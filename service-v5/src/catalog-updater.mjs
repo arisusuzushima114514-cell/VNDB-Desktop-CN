@@ -105,7 +105,7 @@ function fetchDirect(url, timeoutMs, redirects = 5) {
   return new Promise((resolve, reject) => {
     let u;
     try { u = checkAllowedUrl(url); } catch (e) { reject(e); return; }
-    const req = https.request(u, { method: 'GET', headers: { 'User-Agent': UA }, timeout: timeoutMs }, (res) => {
+    const req = https.request(u, { method: 'GET', headers: { 'User-Agent': UA, 'Cache-Control': 'no-cache' }, timeout: timeoutMs }, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects > 0) {
         res.resume();
         fetchDirect(new URL(res.headers.location, u).toString(), timeoutMs, redirects - 1).then(resolve, reject);
@@ -150,7 +150,7 @@ function fetchViaProxy(url, proxy, timeoutMs, redirects = 5) {
       const req = http.request({
         host: '127.0.0.1', port: 1, path: u.pathname + u.search, method: 'GET',
         createConnection: () => tls.connect({ socket, servername: u.hostname }),
-        headers: { Host: u.hostname, 'User-Agent': UA },
+        headers: { Host: u.hostname, 'User-Agent': UA, 'Cache-Control': 'no-cache' },
         timeout: timeoutMs,
       }, (rs) => {
         if (rs.statusCode >= 300 && rs.statusCode < 400 && rs.headers.location && redirects > 0) {
@@ -295,7 +295,8 @@ export class CatalogUpdater {
   }
 
   async fetchRemoteManifest() {
-    const buf = await this.downloadBuffer(`${this.releaseBase}/catalog-manifest.json`, 15000);
+    const bust = Date.now();
+    const buf = await this.downloadBuffer(`${this.releaseBase}/catalog-manifest.json?t=${bust}`, 15000);
     let m;
     try { m = JSON.parse(buf.toString('utf8')); }
     catch { throw Object.assign(new Error('远端目录清单格式无效'), { status: 502 }); }
@@ -334,19 +335,20 @@ export class CatalogUpdater {
     this.progress = '正在获取最新快照清单…';
     try {
       const manifest = await this.fetchRemoteManifest();
+      const q = '?v=' + encodeURIComponent(manifest.builtAt || String(Date.now()));
 
       this.progress = `正在下载作品目录（${(manifest.files['catalog.jsonl.gz'].bytes / 1048576).toFixed(1)} MB）…`;
-      const catGz = await this.downloadBuffer(`${this.releaseBase}/catalog.jsonl.gz`, 90000);
+      const catGz = await this.downloadBuffer(`${this.releaseBase}/catalog.jsonl.gz${q}`, 90000);
       if (sha256(catGz) !== manifest.files['catalog.jsonl.gz'].sha256) {
         throw Object.assign(new Error('catalog.jsonl.gz SHA-256 校验失败，已中止更新'), { status: 502 });
       }
 
       this.progress = '正在下载标签词典与首页精选…';
-      const tagsGz = await this.downloadBuffer(`${this.releaseBase}/tags.json.gz`, 30000);
+      const tagsGz = await this.downloadBuffer(`${this.releaseBase}/tags.json.gz${q}`, 30000);
       if (manifest.files['tags.json.gz']?.sha256 && sha256(tagsGz) !== manifest.files['tags.json.gz'].sha256) {
         throw Object.assign(new Error('tags.json.gz SHA-256 校验失败，已中止更新'), { status: 502 });
       }
-      const homeTopBuf = await this.downloadBuffer(`${this.releaseBase}/home-top.json`, 20000);
+      const homeTopBuf = await this.downloadBuffer(`${this.releaseBase}/home-top.json${q}`, 20000);
       if (manifest.files['home-top.json']?.sha256 && sha256(homeTopBuf) !== manifest.files['home-top.json'].sha256) {
         throw Object.assign(new Error('home-top.json SHA-256 校验失败，已中止更新'), { status: 502 });
       }
