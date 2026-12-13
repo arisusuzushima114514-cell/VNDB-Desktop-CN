@@ -1302,6 +1302,23 @@ const routes = {
   /* ---------------------------------------------------------- VNDB 官网账号与 Ulist 同步 */
   'GET /api/vndb/account': async () => vndbSync.getAccountStatus(),
   'POST /api/vndb/account': async (ctx) => vndbSync.configureAccount(ctx.body || {}),
+  'POST /api/vndb/ulist/push-item': async (ctx) => {
+    const b = ctx.body || {};
+    const vn = String(b.vn || '').trim();
+    if (!/^v\d+$/.test(vn)) throw httpError(400, '无效的作品编号');
+    const rec = loadPlayed(playedFile()).records.find((r) => r.vn === vn);
+    if (!rec) throw httpError(404, '本地游玩档案中未找到该作品');
+    const includeNotes = b.includeNotes !== false;
+    const includeDate = b.includeDate !== false;
+    const setFinishedLabel = b.setFinishedLabel !== false;
+    return vndbSync.syncScoreToVndb({
+      vn,
+      score: rec.score != null ? rec.score : undefined,
+      date: includeDate ? (rec.date ?? null) : undefined,
+      comments: includeNotes ? rec.comments : undefined,
+      setFinishedLabel,
+    });
+  },
   'POST /api/vndb/ulist/preview': async (ctx) => {
     catalogIndex ||= new Map(catalog().map((r) => [r.id, r]));
     return vndbSync.fetchUlist(ctx.body?.user, { catalogIndex });

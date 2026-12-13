@@ -436,7 +436,11 @@ export function openPlayedModal({ vn, title = '', existing = null, onSaved = nul
             <span class="chip emerald" style="margin-left:6px;font-size:11px;padding:1px 7px">${esc(vndbAcc.username || vndbAcc.userId)}</span>
             <div style="color:var(--text-3);font-size:11.5px;margin-top:2px">勾选后会同步到官网 Ulist（自动换算为 10–100 制并标记已通关）；不勾选则仅保存在本地档案</div>
           </span>
-        </label>` : `
+        </label>` : vndbAcc?.connected ? `
+        <div style="padding:10px 12px;border-radius:10px;background:rgba(245,158,11,0.10);border:1px solid rgba(245,158,11,0.35);font-size:12px;line-height:1.55;margin-top:4px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <span>已绑定 <strong>${esc(vndbAcc.username || vndbAcc.userId)}</strong>，但当前 Token <strong>未勾选 <code>listwrite</code> 权限</strong>，暂无法同步评分回官网</span>
+          <a href="#/vndb-sync" id="pmGoVndbBind" style="color:var(--accent);font-weight:700;white-space:nowrap">去开启并更新 Token →</a>
+        </div>` : `
         <div style="font-size:12px;color:var(--text-3);padding:6px 2px 0;display:flex;align-items:center;justify-content:space-between;gap:8px">
           <span>想在打分时顺便把评分同步回 VNDB 官网？</span>
           <a href="#/vndb-sync" id="pmGoVndbBind" style="color:var(--accent);font-weight:600">前往绑定 VNDB Token →</a>

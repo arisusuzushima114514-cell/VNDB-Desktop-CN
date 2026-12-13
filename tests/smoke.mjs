@@ -277,7 +277,18 @@ try {
   assert.equal(patchedUlist?.path, '/ulist/v2002');
   assert.equal(patchedUlist?.body?.vote, 98);
   assert.equal(patchedUlist?.body?.notes, 'Great!');
-  console.log('[PASS] VNDB account bind, Ulist import & optional PATCH score writeback');
+
+  patchedUlist = null;
+  const pushOne = await (await fetch(`${base}/api/vndb/ulist/push-item`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ vn: 'v2002', includeNotes: false, includeDate: true, setFinishedLabel: true }),
+  })).json();
+  assert.equal(pushOne.ok, true);
+  assert.equal(patchedUlist?.path, '/ulist/v2002');
+  assert.equal(patchedUlist?.body?.vote, 98);
+  assert.equal('notes' in (patchedUlist?.body || {}), false);
+  console.log('[PASS] VNDB account bind, Ulist import, push-item & optional PATCH score writeback');
 
   const exitPromise = new Promise((resolve) => bridge.once('exit', (code) => resolve(code)));
   bridge.stdin.write('stop\n');
