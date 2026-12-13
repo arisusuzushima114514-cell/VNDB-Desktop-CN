@@ -1,0 +1,142 @@
+# VNDB 视觉小说典藏馆（VNDB Desktop CN）
+
+<p align="center">
+  <img src="service-v5/public/brand-icon.png" alt="VNDB Desktop CN" width="96" height="96" />
+</p>
+
+一个面向中文玩家的 **VNDB（The Visual Novel Database）** 本地客户端与个人视觉小说典藏工具。  
+采用 **零依赖 Node.js 本地服务 + 现代双主题 Web UI + 轻量 WPF / WebView2 桌面壳** 架构，兼顾离线瞬时检索、高颜值海报墙排版、浏览器式多标签页与本地私人档案安全管理。
+
+---
+
+## 核心特性
+
+- **浏览器式顶部多标签页**：支持像 Chrome / Edge 一样在顶部同时打开多个标签页（如一边开着「游玩档案」对照，一边在「作品发现 / 排行榜 / 作品详情」翻找下一部想玩的游戏），每个标签页独立保留滚动位置、筛选条件与前进/后退历史，跨标签修改评分/收藏自动静默同步。
+- **双引擎作品检索（61,000+ 离线目录 + VNDB 实时接口）**：
+  - 本地离线目录毫秒级检索、排行与玩法筛选，无网也能翻榜和管档案；
+  - 一键切换 VNDB 官方 Kana API 实时库，支持语言、平台、评分、票数、年份与标签编号精筛；
+  - 海报墙与列表视图均直接展示 **VNDB 评分与票数**，高分神作与冷门条目一目了然。
+- **沉浸式作品详情与阅读辅助**：
+  - 封面氛围光横幅、VNDB / Bangumi / 个人评分三卡并列、个人游玩笔记直出；
+  - 原生 BBCode 渲染与**可点击展开的剧透遮罩**（未展开剧透绝不外发翻译）；
+  - 后台异步简介翻译队列、分级标签过滤、截图全屏灯箱与成人向图片安全模糊开关。
+- **高可靠图片代理与本地持久缓存**：
+  - 后端内置白名单图片代理（仅限 `t.vndb.org` / `s2.vndb.org`），自动检测 Windows 系统代理 / 环境变量代理 / 常见本地代理端口并与直连智能切换；
+  - 并发控流、相同 URL 去重、指数退避重试与本地磁盘缓存，离线无图时优雅展示定制 SVG 封面。
+- **个人游玩档案、收藏夹与本地推荐引擎**：
+  - 游玩档案支持 0–10 精细评分、通关日期、攻略路线、长评语、评分分布柱状图、JSON / Excel 兼容 CSV 导出与 JSON 导入；
+  - 收藏夹支持备注管理、列表/海报双视图及 JSON 导入导出；
+  - 纯本地数学 **Rocchio + IDF + 余弦相似度 + MMR 多样性重排** 推荐引擎，可视化展示个人正向偏好与避雷特征；
+  - 内置带 SHA-256 校验与崩溃自动回滚日志的**整套档案备份与旧版迁移**机制。
+- **原生 Windows 桌面体验**：
+  - 系统托盘常驻、可选「缩小或关闭时最小化到后台托盘」、单实例防多开唤醒、Windows 深浅色标题栏自适应，以及 Job Object 保证退出时后台服务零残留。
+
+---
+
+## 架构一览
+
+```mermaid
+flowchart LR
+    UI["现代双主题多标签前端\n(service-v5/public)"]
+    Host["WPF + WebView2 桌面壳\n(desktop-src/VndbDesktopHost.cs)"]
+    Bridge["私有 IPC 桥接\n(service-v5/bridge.cjs)"]
+    Server["零依赖 Node.js 服务\n(service-v5/server.js)"]
+    Local["本地离线目录 & 个人档案\n(catalog.jsonl / user-data)"]
+    Media["图片代理与磁盘缓存\n(src/media-proxy.mjs)"]
+    Remote["VNDB Kana API / Bangumi / 翻译"]
+
+    Host --> UI
+    Host -- "stdin/stdout + Job Object" --> Bridge
+    Bridge -- "IPC 握手 + 随机口令" --> Server
+    UI -- "HttpOnly Cookie 会话" --> Server
+    Server --> Local
+    Server --> Media
+    Media --> Remote
+    Server --> Remote
+```
+
+---
+
+## 快速开始
+
+### 方式一：本地浏览器模式（零编译，跨平台）
+
+确保已安装 **Node.js 20+**，在项目根目录执行：
+
+```bash
+# Windows 可直接双击 start-web.cmd，或终端运行：
+node service-v5/server.js
+```
+
+浏览器打开 `http://127.0.0.1:8787/` 即可使用（个人数据自动保存在同级目录，无需任何 `npm install`）。
+
+### 方式二：编译 Windows 原生桌面端（WPF + WebView2）
+
+需要 Windows 10/11 x64（系统自带 .NET Framework 4.8 与 Edge WebView2 Runtime）：
+
+1. 从 NuGet 获取 [Microsoft.Web.WebView2](https://www.nuget.org/packages/Microsoft.Web.WebView2)，将其中的以下 3 个文件放到项目根目录：
+   - `Microsoft.Web.WebView2.Core.dll`（`lib/net462/`）
+   - `Microsoft.Web.WebView2.Wpf.dll`（`lib/net462/`）
+   - `WebView2Loader.dll`（`runtimes/win-x64/native/`）
+2. 运行一键构建脚本：
+
+```powershell
+# 编译 VNDB-WPF.exe
+.\build.ps1
+
+# 编译并同时在桌面创建快捷方式
+.\build.ps1 -CreateShortcut
+```
+
+> **关于 Windows SmartScreen 提示**：本机自编译的 `.exe` 未包含商业数字签名证书，首次双击时 Windows 可能弹出「Windows 已保护你的电脑」，点击「更多信息 → 仍要运行」放行一次即可。后续若仅修改 `service-v5/` 下的前端或后端文件，无需重新编译 `VNDB-WPF.exe`。
+
+---
+
+## 常用快捷键
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `Ctrl + K` | 聚焦顶部全局搜索框 |
+| `Ctrl + T` | 在顶部新建标签页 |
+| `Ctrl + W` | 关闭当前标签页 |
+| `Ctrl + Tab` / `Ctrl + Shift + Tab` | 切换下一个 / 上一个标签页 |
+| `Ctrl + 1` ~ `Ctrl + 9` | 快速跳转至指定序号标签页 |
+| `Ctrl + 左键` / `鼠标中键` | 在新标签页 / 后台新标签页打开作品或导航 |
+| `Alt + ←` / `Alt + →` | 当前标签页后退 / 前进 |
+| `F5` | 刷新当前标签页 |
+
+---
+
+## 测试与验证
+
+项目自带零依赖自动化回归测试（涵盖档案校验、限速退避、MMR 多样性推荐、桌面桥接鉴权、静态资源、收藏导入去重、图片代理 SSRF 防护与优雅退出）：
+
+```bash
+node tests/smoke.mjs
+```
+
+---
+
+## 目录结构
+
+```text
+├── desktop-src/            # Windows WPF + WebView2 原生宿主源码与原创图标
+├── service-v5/
+│   ├── bridge.cjs          # 桌面端进程守护与握手桥接
+│   ├── server.js           # 零依赖 Node.js HTTP / API 服务
+│   ├── src/                # 目录检索、图片代理、本地推荐、翻译调度、原子迁移等模块
+│   ├── public/             # 现代深/浅双主题与多标签页前端
+│   ├── data/               # 公开离线目录、标签词表、别名表与评分快照（不含私人数据）
+│   └── tools/              # 热门标签快照
+├── tests/                  # 自动化回归测试
+├── build.ps1               # Windows 桌面端一键编译脚本
+└── start-web.cmd           # 本地 Web 模式一键启动脚本
+```
+
+---
+
+## 数据许可与免责声明
+
+- 本项目代码基于 **MIT License** 开源。
+- 视觉小说资料数据来源于 [VNDB (vndb.org)](https://vndb.org/)，遵循 [VNDB 数据许可](https://vndb.org/d17)（仅供非商业用途）；部分外部评分参考 [Bangumi 番组计划](https://bgm.tv/)。
+- 个人游玩档案、收藏夹与桌面偏好均严格保存在本地 `user-data/`（已在 `.gitignore` 中排除），不会上传至任何第三方服务器。

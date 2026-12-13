@@ -1,0 +1,1109 @@
+/**
+ * 个人典藏与资料库视图：游玩档案、收藏夹、个性化推荐、标签/制作方/角色/发售/属性、整套备份迁移、偏好设置。
+ */
+
+import { api, state, desktopHost, hydrateImages, refreshPersonalMaps, saveSettings, applyTheme } from './api.js';
+import {
+  esc, fmtRating, ratingTier, vnTitle, posterCard, listRowCard, wireCardContainer,
+  renderVndbText, toast, openPlayedModal, openQuickAddPlayedModal, openFavoriteNoteModal, openLightbox,
+} from './ui.js';
+
+function downloadText(filename, text, mime = 'application/json;charset=utf-8') {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+const playedUiState = new WeakMap();
+const favUiState = new WeakMap();
+
+function readSavedPlayedSort() {
+  try {
+    const v = localStorage.getItem('vndb-played-sort');
+    if (v === 'score' || v === 'date' || v === 'title') return v;
+  } catch { /* ignore */ }
+  return 'score';
+}
+function writeSavedPlayedSort(v) {
+  try { localStorage.setItem('vndb-played-sort', v); } catch { /* ignore */ }
+}
+
+function readSavedPlayedDir() {
+  try { return localStorage.getItem('vndb-played-dir') === 'asc' ? 'asc' : 'desc'; }
+  catch { return 'desc'; }
+}
+function writeSavedPlayedDir(v) {
+  try { localStorage.setItem('vndb-played-dir', v); } catch { /* ignore */ }
+}
+
+/* ==========================================================================
+   1. 游玩档案 (#/played)
+   ========================================================================== */
+export async function renderPlayed(app, { keepState = false } = {}) {
+  desktopHost.setTitle('游玩档案', app);
+  const ui = playedUiState.get(app) || { keyword: '', sortBy: readSavedPlayedSort(), sortDir: readSavedPlayedDir(), histOpen: false };
+  playedUiState.set(app, ui);
+  const savedScroll = keepState ? app.scrollTop : 0;
+
+  if (!keepState) {
+    app.innerHTML = `<div class="container"><div class="page-loader"><div class="spinner"></div><span>正在载入个人游玩档案…</span></div></div>`;
+  }
+
+  const data = await api.get('/api/played');
+  const all = data.records || [];
+
+  const rated = all.filter((r) => typeof r.score === 'number');
+  const avg = rated.length ? (rated.reduce((a, b) => a + b.score, 0) / rated.length) : 0;
+  const topCount = rated.filter((r) => r.score >= 8.5).length;
+
+  // 评分分布 1~10 档
+  const bins = Array.from({ length: 10 }, (_, i) => ({
+    label: i === 9 ? '9-10' : `${i + 1}`,
+    count: rated.filter((r) => (i === 9 ? r.score >= 9 : r.score >= i + 1 && r.score < i + 2)).length,
+  }));
+  const maxBin = Math.max(1, ...bins.map((b) => b.count));
+
+  const renderList = (container) => {
+    const kw = ui.keyword.trim().toLowerCase();
+    const list = all.filter((r) => {
+      if (!kw) return true;
+      return [r.vn, r.title, r.zhTitle, ...(r.routes || []), ...(r.comments || [])]
+        .filter(Boolean).join(' ').toLowerCase().includes(kw);
+    });
+    list.sort((a, b) => {
+      let cmp = 0;
+      if (ui.sortBy === 'date') cmp = String(b.date || '').localeCompare(String(a.date || ''));
+      else if (ui.sortBy === 'title') cmp = (a.zhTitle || a.title || '').localeCompare(b.zhTitle || b.title || '', 'zh-CN');
+      else cmp = (b.score ?? -1) - (a.score ?? -1);
+      return ui.sortDir === 'asc' ? -cmp : cmp;
+    });
+
+    if (!list.length) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <h3>${all.length ? '没有匹配的游玩记录' : '还没有游玩记录'}</h3>
+          <p>${all.length ? '试试更换关键词' : '点击右上角「+ 录入已玩作品」，或者在任意作品页标记已玩，推荐引擎就会为你解锁个性化口味分析！'}</p>
+        </div>`;
+      return;
+    }
+
+    container.innerHTML = list.map((r) => {
+      const display = r.zhTitle || r.title || r.vn;
+      return `
+        <article class="played-card" data-pvn="${esc(r.vn)}">
+          <div class="played-cover loading" data-open-vn="${esc(r.vn)}" title="查看作品详情（Ctrl+点击新窗口打开）">
+            <img data-src="${esc(r.image || '')}" data-title="${esc(display)}" data-id="${esc(r.vn)}" loading="lazy" />
+          </div>
+          <div style="min-width:0">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <a href="#/vn/${esc(r.vn)}" style="font-size:16px;font-weight:800" class="played-link">${esc(display)}</a>
+              <span class="chip">${esc(r.vn)}</span>
+              ${r.date ? `<span class="chip">通关 ${esc(r.date)}</span>` : ''}
+              ${r.rating != null ? `<span class="chip">VNDB ${fmtRating(r.rating)}${r.votecount ? ` · ${r.votecount.toLocaleString()}票` : ''}</span>` : ''}
+            </div>
+            ${r.title && r.title !== display ? `<div style="font-size:12px;color:var(--text-3);margin-top:2px">${esc(r.title)}</div>` : ''}
+            ${(r.routes || []).length ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">${r.routes.map((rt) => `<span class="chip active">${esc(rt)}</span>`).join('')}</div>` : ''}
+            ${(r.comments || []).length ? `<div class="played-comment">${esc(r.comments.join('\n\n'))}</div>` : ''}
+          </div>
+          <div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px;justify-content:space-between">
+            <div class="score-pill ${ratingTier(r.score != null ? r.score * 10 : null)}" style="font-size:15px;padding:5px 11px">
+              ${r.score != null ? `★ ${r.score}` : '已玩'}
+            </div>
+            <div style="display:flex;gap:6px">
+              <button class="btn btn-sm" data-pop-vn="${esc(r.vn)}" data-pop-title="${esc(display)}" title="在新标签页打开作品详情">＋</button>
+              <button class="btn btn-sm" data-edit-vn="${esc(r.vn)}">编辑</button>
+            </div>
+          </div>
+        </article>`;
+    }).join('');
+    hydrateImages(container);
+  };
+
+  app.innerHTML = `
+    <div class="container">
+      <div class="section-head">
+        <h2 class="section-title">游玩档案</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-primary" id="btnAddPlayed">+ 录入已玩</button>
+          <label class="btn" style="cursor:pointer">导入 JSON<input type="file" id="importPlayedFile" accept=".json" hidden /></label>
+          <button class="btn" id="btnExportJson">导出 JSON</button>
+          <button class="btn" id="btnExportCsv">导出 CSV</button>
+        </div>
+      </div>
+
+      <div class="summary-strip">
+        <span>累计通关 <strong>${all.length}</strong> 部</span>
+        <span class="summary-sep"></span>
+        <span>个人均分 <strong>${rated.length ? avg.toFixed(2) : '—'}</strong></span>
+        <span class="summary-sep"></span>
+        <span>≥8.5 神作 <strong>${topCount}</strong> 部</span>
+        <span style="margin-left:auto;display:flex;gap:8px;align-items:center">
+          ${rated.length ? '<button type="button" class="btn btn-sm" id="btnToggleHist">评分分布 ▾</button>' : ''}
+          <a class="btn btn-sm accent-soft" href="#/recommend">查看推荐 →</a>
+        </span>
+      </div>
+
+      ${rated.length ? `
+        <div class="panel" id="playedHistPanel" ${ui.histOpen ? '' : 'hidden'}>
+          <div class="panel-head"><h3 class="panel-title">个人评分分布</h3><span style="font-size:12px;color:var(--text-3)">共 ${rated.length} 部已打分</span></div>
+          <div class="histogram">
+            ${bins.map((b) => `
+              <div class="hist-col" title="${b.label} 分：${b.count} 部">
+                <span class="hist-count">${b.count || ''}</span>
+                <div class="hist-bar" style="height:${Math.max(4, Math.round((b.count / maxBin) * 76))}px"></div>
+                <span class="hist-label">${b.label}</span>
+              </div>`).join('')}
+          </div>
+        </div>` : ''}
+
+      <div class="toolbar-card">
+        <div class="toolbar-row">
+          <input class="input" id="playedSearch" value="${esc(ui.keyword)}" placeholder="按作品名、路线、评语筛选…" style="flex:1;min-width:200px" />
+          <select class="select" id="playedSort">
+            <option value="score" ${ui.sortBy === 'score' ? 'selected' : ''}>按个人评分</option>
+            <option value="date" ${ui.sortBy === 'date' ? 'selected' : ''}>按通关日期</option>
+            <option value="title" ${ui.sortBy === 'title' ? 'selected' : ''}>按标题</option>
+          </select>
+          <button type="button" class="btn" id="playedSortDir" title="切换降序 / 升序">${ui.sortDir === 'asc' ? '↑ 升序' : '↓ 降序'}</button>
+        </div>
+      </div>
+
+      <div class="list-stack" id="playedList"></div>
+    </div>`;
+
+  const listEl = app.querySelector('#playedList');
+  renderList(listEl);
+  if (keepState && savedScroll > 0) {
+    requestAnimationFrame(() => { app.scrollTop = savedScroll; });
+  }
+
+  app.querySelector('#btnToggleHist')?.addEventListener('click', () => {
+    const p = app.querySelector('#playedHistPanel');
+    if (p) {
+      p.hidden = !p.hidden;
+      ui.histOpen = !p.hidden;
+    }
+  });
+  app.querySelector('#playedSearch').addEventListener('input', (e) => { ui.keyword = e.target.value; renderList(listEl); });
+  app.querySelector('#playedSort').addEventListener('change', (e) => {
+    ui.sortBy = e.target.value;
+    writeSavedPlayedSort(ui.sortBy);
+    renderList(listEl);
+  });
+  app.querySelector('#playedSortDir').addEventListener('click', (e) => {
+    ui.sortDir = ui.sortDir === 'asc' ? 'desc' : 'asc';
+    writeSavedPlayedDir(ui.sortDir);
+    e.currentTarget.textContent = ui.sortDir === 'asc' ? '↑ 升序' : '↓ 降序';
+    renderList(listEl);
+  });
+  app.querySelector('#btnAddPlayed').addEventListener('click', () => openQuickAddPlayedModal(() => renderPlayed(app, { keepState: true })));
+
+  app.querySelector('#btnExportJson').addEventListener('click', async () => {
+    try {
+      const doc = await api.get('/api/played/export');
+      const d = new Date().toISOString().slice(0, 10);
+      downloadText(`vndb-played-${d}.json`, JSON.stringify(doc, null, 2));
+      toast('已导出游玩档案 JSON', 'ok');
+    } catch (err) { toast(err.message, 'err'); }
+  });
+
+  app.querySelector('#btnExportCsv').addEventListener('click', () => {
+    const header = ['VN编号', '中文标题', '原名', '个人评分', '通关日期', 'VNDB评分', '路线', '评语'];
+    const csvCell = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+    const rows = [header.map(csvCell).join(',')];
+    for (const r of all) {
+      rows.push([
+        r.vn, r.zhTitle || '', r.title || '', r.score ?? '', r.date || '',
+        r.rating != null ? fmtRating(r.rating) : '', (r.routes || []).join(' / '), (r.comments || []).join(' | '),
+      ].map(csvCell).join(','));
+    }
+    const d = new Date().toISOString().slice(0, 10);
+    // 加 UTF-8 BOM 让 Excel 双击直接正常显示中文
+    downloadText(`vndb-played-${d}.csv`, '\uFEFF' + rows.join('\r\n'), 'text/csv;charset=utf-8');
+    toast('已导出 Excel 兼容 CSV 表格', 'ok');
+  });
+
+  app.querySelector('#importPlayedFile').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await api.post('/api/played/import', { ...parsed, mode: 'merge' });
+      await refreshPersonalMaps();
+      toast(`导入完成：新增 ${res.added} 条，更新 ${res.changed} 条`, 'ok');
+      renderPlayed(app, { keepState: true });
+    } catch (err) { toast('导入失败：' + err.message, 'err'); }
+  });
+
+  listEl.addEventListener('click', (e) => {
+    const pop = e.target.closest('[data-pop-vn]');
+    if (pop) { desktopHost.openTab(`#/vn/${pop.dataset.popVn}`, pop.dataset.popTitle); return; }
+    const edit = e.target.closest('[data-edit-vn]');
+    if (edit) {
+      const rec = all.find((x) => x.vn === edit.dataset.editVn);
+      if (rec) openPlayedModal({ vn: rec.vn, title: rec.zhTitle || rec.title, existing: rec, onSaved: () => renderPlayed(app, { keepState: true }) });
+      return;
+    }
+    const cover = e.target.closest('[data-open-vn]');
+    if (cover) {
+      const href = `#/vn/${cover.dataset.openVn}`;
+      if (e.ctrlKey || e.metaKey) desktopHost.openTab(href);
+      else desktopHost.navigate(href, app);
+    }
+  });
+}
+
+/* ==========================================================================
+   2. 我的收藏夹 (#/favorites)
+   ========================================================================== */
+export async function renderFavorites(app, { keepState = false } = {}) {
+  desktopHost.setTitle('我的收藏夹', app);
+  const ui = favUiState.get(app) || { kw: '', favView: state.settings.viewMode === 'grid' ? 'grid' : 'list' };
+  favUiState.set(app, ui);
+  const savedScroll = keepState ? app.scrollTop : 0;
+
+  if (!keepState) {
+    app.innerHTML = `<div class="container"><div class="page-loader"><div class="spinner"></div><span>正在载入收藏夹…</span></div></div>`;
+  }
+  const data = await api.get('/api/favorites');
+  const records = data.records || [];
+
+  const draw = (box) => {
+    const q = ui.kw.trim().toLowerCase();
+    const list = records.filter((r) => !q || [r.vn, r.zhTitle, r.title, r.original, r.note].filter(Boolean).join(' ').toLowerCase().includes(q));
+    if (!list.length) {
+      box.className = '';
+      box.innerHTML = `<div class="empty-state"><h3>${records.length ? '没有匹配的收藏' : '收藏夹还是空的'}</h3><p>逛作品发现或详情页时点「☆ 加入收藏」，或点击右上角「导入收藏 JSON」从旧版导入。</p></div>`;
+      return;
+    }
+    if (ui.favView === 'grid') {
+      box.className = 'poster-grid';
+      box.innerHTML = list.map((r) => {
+        const title = r.zhTitle || r.title || r.vn;
+        const extra = r.note ? `<div style="font-size:11.5px;color:var(--accent);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.note)}">📝 ${esc(r.note)}</div>` : '';
+        return posterCard({
+          id: r.vn,
+          title: { display: title, original: r.original || r.title || '' },
+          released: r.released,
+          rating: r.rating,
+          votecount: r.votecount,
+          image: r.image ? { url: r.image, thumbnail: r.image } : null,
+          developers: (r.developers || []).map((name) => ({ name })),
+        }, { extraHtml: extra });
+      }).join('');
+      wireCardContainer(box, { onMutated: () => renderFavorites(app, { keepState: true }) });
+      return;
+    }
+    box.className = 'list-stack';
+    box.innerHTML = list.map((r) => {
+      const title = r.zhTitle || r.title || r.vn;
+      return `
+        <article class="played-card">
+          <div class="played-cover loading" data-go="#/vn/${esc(r.vn)}">
+            <img data-src="${esc(r.image || '')}" data-title="${esc(title)}" data-id="${esc(r.vn)}" loading="lazy" />
+          </div>
+          <div style="min-width:0">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <a href="#/vn/${esc(r.vn)}" style="font-size:16px;font-weight:800">${esc(title)}</a>
+              <span class="chip">${esc(r.vn)}</span>
+              ${r.rating != null ? `<span class="score-pill ${ratingTier(r.rating)}">★ ${fmtRating(r.rating)}${r.votecount ? `<span class="score-votes">· ${r.votecount.toLocaleString()}票</span>` : ''}</span>` : ''}
+              ${r.released ? `<span class="chip">${esc(r.released)}</span>` : ''}
+            </div>
+            ${r.original && r.original !== title ? `<div style="font-size:12px;color:var(--text-3);margin-top:2px">${esc(r.original)}</div>` : ''}
+            ${r.note ? `<div class="played-comment">${esc(r.note)}</div>` : '<div style="font-size:12.5px;color:var(--text-3);margin-top:8px">暂无备注</div>'}
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end;justify-content:center">
+            <button class="btn btn-sm btn-primary" data-fav-play="${esc(r.vn)}" data-fav-title="${esc(title)}">✓ 标记已玩</button>
+            <button class="btn btn-sm" data-fav-note="${esc(r.vn)}">写备注</button>
+            <div style="display:flex;gap:5px">
+              <button class="btn btn-sm" data-fav-pop="#/vn/${esc(r.vn)}" data-fav-title="${esc(title)}" title="在新标签页打开">＋</button>
+              <button class="btn btn-sm btn-danger" data-fav-del="${esc(r.vn)}">移出</button>
+            </div>
+          </div>
+        </article>`;
+    }).join('');
+    hydrateImages(box);
+  };
+
+  app.innerHTML = `
+    <div class="container">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">我的收藏夹 (${records.length})</h2>
+          <div class="section-sub">想玩的作品愿望单，支持导入/导出收藏 JSON（跳过已有收藏），与游玩档案互不干扰</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <div class="segmented" id="favViewSeg">
+            <button type="button" class="${ui.favView === 'list' ? 'active' : ''}" data-fv="list">列表</button>
+            <button type="button" class="${ui.favView === 'grid' ? 'active' : ''}" data-fv="grid">海报</button>
+          </div>
+          <label class="btn btn-primary" style="cursor:pointer">导入收藏 JSON<input type="file" id="importFavFile" accept=".json" hidden /></label>
+          <button class="btn" id="btnFavExport">导出收藏 JSON</button>
+        </div>
+      </div>
+      <div class="toolbar-card">
+        <div class="toolbar-row">
+          <input class="input" id="favSearch" value="${esc(ui.kw)}" placeholder="按作品名或备注筛选收藏夹…" style="flex:1" />
+        </div>
+      </div>
+      <div class="list-stack" id="favList"></div>
+    </div>`;
+
+  const box = app.querySelector('#favList');
+  draw(box);
+  if (keepState && savedScroll > 0) {
+    requestAnimationFrame(() => { app.scrollTop = savedScroll; });
+  }
+  app.querySelector('#favSearch').addEventListener('input', (e) => { ui.kw = e.target.value; draw(box); });
+  app.querySelectorAll('#favViewSeg button').forEach((b) => {
+    b.addEventListener('click', () => {
+      ui.favView = b.dataset.fv;
+      app.querySelectorAll('#favViewSeg button').forEach((x) => x.classList.toggle('active', x.dataset.fv === ui.favView));
+      draw(box);
+    });
+  });
+  app.querySelector('#btnFavExport').addEventListener('click', () => {
+    downloadText(`vndb-favorites-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({
+      format: 'vndb-favorites-v1',
+      exportedAt: new Date().toISOString(),
+      records: records.map((r) => ({ vn: r.vn, note: r.note || '', title: r.title || null, zhTitle: r.zhTitle || null })),
+    }, null, 2));
+    toast('已导出收藏夹 JSON', 'ok');
+  });
+  app.querySelector('#importFavFile').addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const res = await api.post('/api/favorites/import', parsed);
+      await refreshPersonalMaps();
+      toast(`导入完成：新增 ${res.added} 部，跳过已有 ${res.skipped} 部${res.invalid ? `，忽略无效 ${res.invalid} 条` : ''}`, 'ok', 4000);
+      renderFavorites(app, { keepState: true });
+    } catch (err) {
+      toast('导入收藏失败：' + err.message, 'err');
+    } finally {
+      e.target.value = '';
+    }
+  });
+
+  box.addEventListener('click', async (e) => {
+    const go = e.target.closest('[data-go]');
+    if (go) { if (e.ctrlKey || e.metaKey) desktopHost.openTab(go.dataset.go); else desktopHost.navigate(go.dataset.go, app); return; }
+    const pop = e.target.closest('[data-fav-pop]');
+    if (pop) { desktopHost.openTab(pop.dataset.favPop, pop.dataset.favTitle); return; }
+    const play = e.target.closest('[data-fav-play]');
+    if (play) { openPlayedModal({ vn: play.dataset.favPlay, title: play.dataset.favTitle, onSaved: () => renderFavorites(app, { keepState: true }) }); return; }
+    const note = e.target.closest('[data-fav-note]');
+    if (note) {
+      const rec = records.find((x) => x.vn === note.dataset.favNote);
+      if (rec) openFavoriteNoteModal(rec, () => renderFavorites(app, { keepState: true }));
+      return;
+    }
+    const del = e.target.closest('[data-fav-del]');
+    if (del) {
+      try {
+        await api.post('/api/favorites/remove', { vn: del.dataset.favDel });
+        await refreshPersonalMaps();
+        toast('已移出收藏夹', 'info');
+        renderFavorites(app, { keepState: true });
+      } catch (err) { toast(err.message, 'err'); }
+    }
+  });
+}
+
+/* ==========================================================================
+   3. 为我推荐 (#/recommend)
+   ========================================================================== */
+export async function renderRecommend(app, query, { keepScroll = false } = {}) {
+  const savedScroll = keepScroll ? app.scrollTop : 0;
+  desktopHost.setTitle('为我推荐', app);
+  const diversity = Number(query.diversity ?? 0.72);
+  const minVotes = Number(query.minVotes ?? 40);
+  const ero = query.ero || 'any';
+  const batch = Number(query.batch ?? 0);
+
+  if (!keepScroll) {
+    app.innerHTML = `<div class="container"><div class="page-loader"><div class="spinner"></div><span>正在根据你的游玩评分计算口味画像与 MMR 多样性推荐…</span></div></div>`;
+  }
+
+  let data;
+  try {
+    const qs = new URLSearchParams({ n: '24', diversity: String(diversity), minVotes: String(minVotes), ero, batch: String(batch) });
+    data = await api.get('/api/recommend?' + qs.toString());
+  } catch (err) {
+    app.innerHTML = `<div class="container"><div class="empty-state"><h3>推荐计算失败</h3><p>${esc(err.message)}</p></div></div>`;
+    return;
+  }
+
+  const prof = data.profile || {};
+  const items = data.items || [];
+  const go = (patch) => {
+    const next = { diversity, minVotes, ero, batch: 0, ...patch };
+    desktopHost.navigate('#/recommend?' + new URLSearchParams(next).toString(), app);
+  };
+
+  app.innerHTML = `
+    <div class="container">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">为我推荐 · 专属口味引擎</h2>
+          <div class="section-sub">基于你已评分的 ${prof.n || 0} 部作品（均分 ${prof.mean ?? '—'}），纯本地数学 + MMR 多样性重排</div>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn accent-soft" id="recoPopPlayed">＋ 新标签对照游玩档案</button>
+          <button class="btn btn-primary" id="recoNextBatch" ${!data.meta?.hasMore ? 'disabled' : ''}>换一批推荐 ↻</button>
+        </div>
+      </div>
+
+      ${!prof.n ? `
+        <div class="empty-state">
+          <h3>还没有足够的评分数据</h3>
+          <p>先在「游玩档案」录入几部你玩过并打过分的作品，系统就会立刻算出你的专属口味画像与推荐片单！</p>
+          <a class="btn btn-primary" href="#/played" style="margin-top:12px">前往游玩档案录入 →</a>
+        </div>` : `
+        <div class="panel">
+          <div class="panel-head"><h3 class="panel-title">你的口味基因画像</h3><span style="font-size:12px;color:var(--text-3)">高分拉近特征 · 低分推开特征</span></div>
+          <div class="taste-grid">
+            <div>
+              <div style="font-size:12.5px;font-weight:700;color:var(--emerald);margin-bottom:10px">▲ 偏好正向特征</div>
+              ${(prof.topPositive || []).slice(0, 8).map((d) => `
+                <div class="bar-row">
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(d.label)}">${esc(d.label)}</span>
+                  <div class="bar-track"><div class="bar-fill pos" style="width:${Math.round(d.strength * 100)}%"></div></div>
+                  <span style="text-align:right;color:var(--text-3)">+${d.weight}</span>
+                </div>`).join('')}
+            </div>
+            <div>
+              <div style="font-size:12.5px;font-weight:700;color:var(--rose);margin-bottom:10px">▼ 避雷负向特征</div>
+              ${(prof.topNegative || []).slice(0, 8).map((d) => `
+                <div class="bar-row">
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(d.label)}">${esc(d.label)}</span>
+                  <div class="bar-track"><div class="bar-fill neg" style="width:${Math.round(d.strength * 100)}%"></div></div>
+                  <span style="text-align:right;color:var(--text-3)">${d.weight}</span>
+                </div>`).join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="toolbar-card">
+          <div class="toolbar-row">
+            <div class="field">
+              <label>相似度 vs 多样性（MMR λ = ${diversity}）</label>
+              <input type="range" id="recoDiv" min="0.2" max="1" step="0.05" value="${diversity}" style="width:180px" />
+            </div>
+            <div class="field">
+              <label>最低票数门槛</label>
+              <input type="number" class="input" id="recoVotes" value="${minVotes}" min="0" style="width:100px" />
+            </div>
+            <div class="field">
+              <label>内容过滤</label>
+              <select class="select" id="recoEro">
+                <option value="any" ${ero === 'any' ? 'selected' : ''}>全部</option>
+                <option value="no" ${ero === 'no' ? 'selected' : ''}>仅无性内容</option>
+                <option value="only" ${ero === 'only' ? 'selected' : ''}>仅含成人内容</option>
+              </select>
+            </div>
+            <button class="btn btn-primary" id="recoApply" style="margin-top:16px">重新推荐</button>
+          </div>
+        </div>
+
+        <div class="poster-grid" id="recoGrid">
+          ${items.map((p) => {
+            const simPct = Math.min(99, Math.max(1, Math.round((p.similarity || 0) * 100)));
+            const becauseTitle = p.because ? (p.because.zhTitles?.[0] || p.because.title) : '';
+            const extra = `
+              <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">
+                <span class="chip emerald" style="font-size:10.5px;padding:1px 6px">契合 ${simPct}%</span>
+                ${(p.matchedTags || []).slice(0, 2).map((t) => `<span class="chip" style="font-size:10.5px;padding:1px 6px">${esc(t.label)}</span>`).join('')}
+              </div>
+              ${becauseTitle ? `<div style="font-size:11px;color:var(--text-3);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="因为你玩过 ${esc(becauseTitle)}">像：${esc(becauseTitle)}</div>` : ''}`;
+            return posterCard({
+              id: p.id,
+              title: { display: p.zhTitles?.[0] || p.title, original: p.title },
+              released: p.released,
+              rating: p.rating,
+              votecount: p.votecount,
+              image: p.image ? { url: p.image, thumbnail: p.image } : null,
+              developers: (p.developers || []).map((name) => ({ name })),
+            }, { extraHtml: extra });
+          }).join('')}
+        </div>`}
+    </div>`;
+
+  app.querySelector('#recoPopPlayed')?.addEventListener('click', () => desktopHost.openTab('#/played', '游玩档案', { reuseExisting: true }));
+  app.querySelector('#recoNextBatch')?.addEventListener('click', () => go({ batch: batch + 1 }));
+  app.querySelector('#recoApply')?.addEventListener('click', () => {
+    go({
+      diversity: app.querySelector('#recoDiv').value,
+      minVotes: app.querySelector('#recoVotes').value,
+      ero: app.querySelector('#recoEro').value,
+      batch: 0,
+    });
+  });
+  wireCardContainer(app, { onMutated: () => renderRecommend(app, query, { keepScroll: true }) });
+  if (keepScroll && savedScroll > 0) requestAnimationFrame(() => { app.scrollTop = savedScroll; });
+}
+
+/* ==========================================================================
+   4. 资料库系列：标签、制作方、角色、发售版本、属性
+   ========================================================================== */
+export async function renderTags(app, query) {
+  const q = query.q || '';
+  const category = query.category || '';
+  const page = Math.max(1, Number(query.page) || 1);
+  desktopHost.setTitle('作品标签库', app);
+  app.innerHTML = `<div class="container"><div class="page-loader"><div class="spinner"></div><span>正在载入标签库…</span></div></div>`;
+
+  const data = await api.post('/api/tags', { q, category: category || undefined, page, results: 60, count: true });
+  app.innerHTML = `
+    <div class="container">
+      <div class="section-head"><div><h2 class="section-title">作品标签库</h2><div class="section-sub">支持按中文译名、英文原名或标签编号（如 g505）查找</div></div></div>
+      <form class="toolbar-card" id="tagForm">
+        <div class="toolbar-row">
+          <input class="input" name="q" value="${esc(q)}" placeholder="搜索中文标签名（如 悬疑 / 纯爱 / 轮回）或英文原名…" style="flex:1" />
+          <select class="select" name="category">
+            <option value="">全部分类</option>
+            <option value="cont" ${category === 'cont' ? 'selected' : ''}>内容题材</option>
+            <option value="tech" ${category === 'tech' ? 'selected' : ''}>技术机制</option>
+            <option value="ero" ${category === 'ero' ? 'selected' : ''}>性内容</option>
+          </select>
+          <button class="btn btn-primary" type="submit">搜索标签</button>
+        </div>
+      </form>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px">
+        ${(data.items || []).map((t) => `
+          <a class="panel" href="#/tag/${esc(t.id)}" style="margin:0;padding:13px 15px;display:flex;flex-direction:column;gap:4px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+              <strong style="font-size:14px">${esc(t.name)}</strong>
+              <span class="chip">${t.vnCount != null ? t.vnCount.toLocaleString() : '—'}</span>
+            </div>
+            <div style="font-size:11.5px;color:var(--text-3)">${esc(t.original)} · ${esc(t.id)}</div>
+          </a>`).join('')}
+      </div>
+      <div class="pager">
+        <button class="btn" ${page <= 1 ? 'disabled' : ''} data-pg="${page - 1}">← 上一页</button>
+        <span class="pager-info">第 ${page} 页</span>
+        <button class="btn" ${!data.more ? 'disabled' : ''} data-pg="${page + 1}">下一页 →</button>
+      </div>
+    </div>`;
+
+  app.querySelector('#tagForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    desktopHost.navigate('#/tags?' + new URLSearchParams({ q: fd.get('q'), category: fd.get('category'), page: '1' }), app);
+  });
+  app.querySelectorAll('[data-pg]').forEach((b) => b.addEventListener('click', () => {
+    desktopHost.navigate('#/tags?' + new URLSearchParams({ q, category, page: b.dataset.pg }), app);
+  }));
+}
+
+export async function renderTagDetail(app, id) {
+  desktopHost.setTitle(`标签 ${id}`, app);
+  app.innerHTML = `<div class="container"><div class="page-loader"><div class="spinner"></div><span>正在载入标签详情…</span></div></div>`;
+  const tag = await api.get('/api/tag/' + encodeURIComponent(id));
+  desktopHost.setTitle(`标签 · ${tag.name}`, app);
+  app.innerHTML = `
+    <div class="container">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="section-title">${esc(tag.name)}</h2>
+            <div class="section-sub">${esc(tag.original)} · ${esc(tag.id)} · ${tag.vnCount?.toLocaleString() || 0} 部作品</div>
+          </div>
+          <a class="btn btn-primary" href="#/vn?scope=vndb&tag=${esc(tag.id)}">在发现页筛选此标签 →</a>
+        </div>
+        ${tag.definition ? `<p style="margin:0 0 10px;color:var(--emerald);font-weight:600">${esc(tag.definition)}</p>` : ''}
+        <div class="prose">${renderVndbText(tag.description || tag.descriptionOriginal || '')}</div>
+      </div>
+      <div class="section-head"><h3 class="section-title">该标签下高分作品</h3></div>
+      <div class="poster-grid">${(tag.vns || []).map((vn) => posterCard(vn)).join('')}</div>
+    </div>`;
+  wireCardContainer(app, { onMutated: () => renderTagDetail(app, id) });
+}
+
+export async function renderProducers(app, query) {
+  const q = query.q || '';
+  const page = Math.max(1, Number(query.page) || 1);
+  desktopHost.setTitle('制作社团', app);
+  app.innerHTML = `<div class="container"><div class="page-loader"><div class="spinner"></div><span>正在载入制作社团…</span></div></div>`;
+  const data = await api.post('/api/producers', { q, page, results: 30, count: true });
+  app.innerHTML = `
+    <div class="container">
+      <div class="section-head"><div><h2 class="section-title">制作社团 / 开发商</h2></div></div>
+      <form class="toolbar-card" id="prodForm">
+        <div class="toolbar-row">
+          <input class="input" name="q" value="${esc(q)}" placeholder="搜索会社名称（如 Key / Nitroplus / Type-Moon / Yuzusoft）…" style="flex:1" />
+          <button class="btn btn-primary" type="submit">搜索</button>
+        </div>
+      </form>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px">
+        ${(data.items || []).map((p) => `
+          <a class="panel" href="#/producer/${esc(p.id)}" style="margin:0;padding:14px 16px">
+            <div style="font-weight:800;font-size:15px">${esc(p.name)}</div>
+            <div style="font-size:12px;color:var(--text-3);margin-top:3px">${esc(p.original || p.id)} · ${esc(p.type || '')} · ${esc(p.lang?.label || '')}</div>
+          </a>`).join('')}
+      </div>
+      <div class="pager">
+        <button class="btn" ${page <= 1 ? 'disabled' : ''} data-pg="${page - 1}">← 上一页</button>
+        <span class="pager-info">第 ${page} 页</span>
+        <button class="btn" ${!data.more ? 'disabled' : ''} data-pg="${page + 1}">下一页 →</button>
+      </div>
+    </div>`;
+  app.querySelector('#prodForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    desktopHost.navigate('#/producers?' + new URLSearchParams({ q: new FormData(e.currentTarget).get('q'), page: '1' }), app);
+  });
+  app.querySelectorAll('[data-pg]').forEach((b) => b.addEventListener('click', () => {
+    desktopHost.navigate('#/producers?' + new URLSearchParams({ q, page: b.dataset.pg }), app);
+  }));
+}
+
+export async function renderProducerDetail(app, id) {
+  desktopHost.setTitle(`制作社团 ${id}`, app);
+  app.innerHTML = `<div class="container"><div class="page-loader"><div class="spinner"></div><span>正在载入制作社团资料…</span></div></div>`;
+  const p = await api.get('/api/producer/' + encodeURIComponent(id));
+  desktopHost.setTitle(p.name, app);
+  app.innerHTML = `
+    <div class="container">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h2 class="section-title">${esc(p.name)}</h2>
+            <div class="section-sub">${esc(p.original || '')} · ${esc(p.type || '')} · ${esc(p.lang?.label || '')}</div>
+          </div>
+        </div>
+        ${p.description ? `<div class="prose">${renderVndbText(p.description)}</div>` : ''}
+      </div>
+      <div class="section-head"><h3 class="section-title">开发作品 (${(p.vns || []).length})</h3></div>
+      <div class="poster-grid">${(p.vns || []).map((vn) => posterCard(vn)).join('')}</div>
+    </div>`;
+  wireCardContainer(app, { onMutated: () => renderProducerDetail(app, id) });
+}
+
+export async function renderCharacters(app, query) {
+  const q = query.q || '';
+  const page = Math.max(1, Number(query.page) || 1);
+  desktopHost.setTitle('登场角色', app);
+  app.innerHTML = `<div class="container"><div class="page-loader"><div class="spinner"></div><span>正在载入角色图鉴…</span></div></div>`;
+  const data = await api.post('/api/characters', { q, page, results: 24, count: true });
+  app.innerHTML = `
+    <div class="container">
+      <div class="section-head"><div><h2 class="section-title">登场角色图鉴</h2></div></div>
+      <form class="toolbar-card" id="charForm">
+        <div class="toolbar-row">
+          <input class="input" name="q" value="${esc(q)}" placeholder="输入角色日文原名或罗马音搜索…" style="flex:1" />
+          <button class="btn btn-primary" type="submit">搜索角色</button>
+        </div>
+      </form>
+      <div class="char-grid">
+        ${(data.items || []).map((c) => `
+          <a class="char-card" href="#/character/${esc(c.id)}">
+            <div class="char-avatar loading"><img data-src="${esc(c.image?.url || '')}" data-title="${esc(c.name)}" data-id="${esc(c.id)}" loading="lazy" /></div>
+            <div style="min-width:0">
+              <div style="font-weight:700;font-size:14px">${esc(c.name)}</div>
+              <div style="font-size:12px;color:var(--text-3)">${esc(c.original || c.id)}</div>
+            </div>
+          </a>`).join('')}
+      </div>
+      <div class="pager">
+        <button class="btn" ${page <= 1 ? 'disabled' : ''} data-pg="${page - 1}">← 上一页</button>
+        <span class="pager-info">第 ${page} 页</span>
+        <button class="btn" ${!data.more ? 'disabled' : ''} data-pg="${page + 1}">下一页 →</button>
+      </div>
+    </div>`;
+  hydrateImages(app);
+  app.querySelector('#charForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    desktopHost.navigate('#/characters?' + new URLSearchParams({ q: new FormData(e.currentTarget).get('q'), page: '1' }), app);
+  });
+  app.querySelectorAll('[data-pg]').forEach((b) => b.addEventListener('click', () => {
+    desktopHost.navigate('#/characters?' + new URLSearchParams({ q, page: b.dataset.pg }), app);
+  }));
+}
+
+export async function renderCharacterDetail(app, id) {
+  desktopHost.setTitle(`角色 ${id}`, app);
+  app.innerHTML = `<div class="container"><div class="page-loader"><div class="spinner"></div><span>正在载入角色详情…</span></div></div>`;
+  const c = await api.get('/api/character/' + encodeURIComponent(id));
+  desktopHost.setTitle(c.name, app);
+  app.innerHTML = `
+    <div class="container">
+      <div class="panel" style="display:grid;grid-template-columns:180px minmax(0,1fr);gap:24px;align-items:start">
+        <div class="detail-cover loading" id="charPic" style="aspect-ratio:3/4">
+          <img data-src="${esc(c.image?.url || '')}" data-title="${esc(c.name)}" data-id="${esc(c.id)}" />
+        </div>
+        <div>
+          <h2 class="detail-title" style="font-size:26px">${esc(c.name)}</h2>
+          <div class="detail-orig">${esc(c.original || '')}</div>
+          <div style="display:flex;flex-wrap:wrap;gap:7px;margin-bottom:14px">
+            ${c.sex ? `<span class="chip">性别：${esc(c.sex)}</span>` : ''}
+            ${c.bloodType ? `<span class="chip">血型：${esc(c.bloodType)}</span>` : ''}
+            ${c.age != null ? `<span class="chip">年龄：${esc(c.age)}</span>` : ''}
+            ${c.height != null ? `<span class="chip">身高：${esc(c.height)}cm</span>` : ''}
+            ${c.birthday ? `<span class="chip">生日：${c.birthday[0] || '?'}月${c.birthday[1] || '?'}日</span>` : ''}
+          </div>
+          <div class="prose">${renderVndbText(c.description || c.descriptionOriginal || '')}</div>
+        </div>
+      </div>
+      ${(c.vns || []).length ? `
+        <div class="panel">
+          <div class="panel-head"><h3 class="panel-title">登场作品</h3></div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px">
+            ${c.vns.map((v) => `<a class="chip clickable" href="#/vn/${esc(v.id)}">${esc(v.title?.display || v.id)} (${esc(v.role)})</a>`).join('')}
+          </div>
+        </div>` : ''}
+    </div>`;
+  hydrateImages(app);
+  app.querySelector('#charPic')?.addEventListener('click', () => {
+    if (c.image?.url) openLightbox([{ url: c.image.url, caption: c.name }], 0);
+  });
+}
+
+export async function renderReleases(app, query) {
+  const q = query.q || '';
+  const page = Math.max(1, Number(query.page) || 1);
+  desktopHost.setTitle('发售版本', app);
+  app.innerHTML = `<div class="container"><div class="page-loader"><div class="spinner"></div><span>正在载入发售版本…</span></div></div>`;
+  const data = await api.post('/api/releases', { q, page, results: 24, count: true });
+  app.innerHTML = `
+    <div class="container">
+      <div class="section-head"><div><h2 class="section-title">发售版本</h2></div></div>
+      <form class="toolbar-card" id="relForm">
+        <div class="toolbar-row">
+          <input class="input" name="q" value="${esc(q)}" placeholder="搜索版本名称…" style="flex:1" />
+          <button class="btn btn-primary" type="submit">搜索</button>
+        </div>
+      </form>
+      <div class="list-stack">
+        ${(data.items || []).map((r) => `
+          <div class="list-card" style="grid-template-columns:100px minmax(0,1fr) auto;cursor:default">
+            <div style="font-family:var(--mono);font-size:12.5px;color:var(--text-2)">${esc(r.released || '未定')}</div>
+            <div class="list-info">
+              <div class="list-title" style="font-size:14.5px">${esc(r.title?.display || r.id)}</div>
+              <div class="list-chips" style="margin-top:6px">
+                ${(r.vns || []).map((v) => `<a class="chip clickable active" href="#/vn/${esc(v.id)}">${esc(v.title?.display || v.id)}</a>`).join('')}
+                ${(r.languages || []).map((l) => `<span class="chip">${esc(l.label)}</span>`).join('')}
+                ${(r.platforms || []).map((p) => `<span class="chip">${esc(p.label)}</span>`).join('')}
+              </div>
+            </div>
+            <div style="font-size:12px;color:var(--text-3)">${r.minAge != null ? (r.minAge === 0 ? '全年龄' : r.minAge + '+') : ''}</div>
+          </div>`).join('')}
+      </div>
+      <div class="pager">
+        <button class="btn" ${page <= 1 ? 'disabled' : ''} data-pg="${page - 1}">← 上一页</button>
+        <span class="pager-info">第 ${page} 页</span>
+        <button class="btn" ${!data.more ? 'disabled' : ''} data-pg="${page + 1}">下一页 →</button>
+      </div>
+    </div>`;
+  app.querySelector('#relForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    desktopHost.navigate('#/releases?' + new URLSearchParams({ q: new FormData(e.currentTarget).get('q'), page: '1' }), app);
+  });
+  app.querySelectorAll('[data-pg]').forEach((b) => b.addEventListener('click', () => {
+    desktopHost.navigate('#/releases?' + new URLSearchParams({ q, page: b.dataset.pg }), app);
+  }));
+}
+
+export async function renderTraits(app, query) {
+  const q = query.q || '';
+  const page = Math.max(1, Number(query.page) || 1);
+  desktopHost.setTitle('角色属性', app);
+  app.innerHTML = `<div class="container"><div class="page-loader"><div class="spinner"></div><span>正在载入角色属性…</span></div></div>`;
+  const data = await api.post('/api/traits', { q, page, results: 60, count: true });
+  app.innerHTML = `
+    <div class="container">
+      <div class="section-head"><div><h2 class="section-title">角色属性库</h2></div></div>
+      <form class="toolbar-card" id="trForm">
+        <div class="toolbar-row">
+          <input class="input" name="q" value="${esc(q)}" placeholder="搜索英文属性名（如 Tsundere / Long Hair）…" style="flex:1" />
+          <button class="btn btn-primary" type="submit">搜索</button>
+        </div>
+      </form>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px">
+        ${(data.items || []).map((t) => `
+          <a class="panel" href="#/trait/${esc(t.id)}" style="margin:0;padding:13px 15px">
+            <div style="display:flex;justify-content:space-between;gap:6px"><strong>${esc(t.name)}</strong><span class="chip">${t.charCount ?? ''}</span></div>
+            <div style="font-size:11.5px;color:var(--text-3);margin-top:3px">${esc(t.groupName || '')} · ${esc(t.original)}</div>
+          </a>`).join('')}
+      </div>
+      <div class="pager">
+        <button class="btn" ${page <= 1 ? 'disabled' : ''} data-pg="${page - 1}">← 上一页</button>
+        <span class="pager-info">第 ${page} 页</span>
+        <button class="btn" ${!data.more ? 'disabled' : ''} data-pg="${page + 1}">下一页 →</button>
+      </div>
+    </div>`;
+  app.querySelector('#trForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    desktopHost.navigate('#/traits?' + new URLSearchParams({ q: new FormData(e.currentTarget).get('q'), page: '1' }), app);
+  });
+  app.querySelectorAll('[data-pg]').forEach((b) => b.addEventListener('click', () => {
+    desktopHost.navigate('#/traits?' + new URLSearchParams({ q, page: b.dataset.pg }), app);
+  }));
+}
+
+export async function renderTraitDetail(app, id) {
+  desktopHost.setTitle(`角色属性 ${id}`, app);
+  app.innerHTML = `<div class="container"><div class="page-loader"><div class="spinner"></div><span>正在载入属性详情…</span></div></div>`;
+  const t = await api.get('/api/trait/' + encodeURIComponent(id));
+  desktopHost.setTitle(`属性 · ${t.name}`, app);
+  app.innerHTML = `
+    <div class="container">
+      <div class="panel">
+        <h2 class="section-title">${esc(t.name)}</h2>
+        <div class="section-sub" style="margin-bottom:10px">${esc(t.original)} · ${esc(t.groupName || '')}</div>
+        <div class="prose">${renderVndbText(t.description || t.descriptionOriginal || '')}</div>
+      </div>
+      <div class="section-head"><h3 class="section-title">拥有该属性的角色</h3></div>
+      <div class="char-grid">
+        ${(t.characters || []).map((c) => `
+          <a class="char-card" href="#/character/${esc(c.id)}">
+            <div class="char-avatar loading"><img data-src="${esc(c.image?.url || '')}" data-title="${esc(c.name)}" data-id="${esc(c.id)}" /></div>
+            <div><div style="font-weight:700">${esc(c.name)}</div><div style="font-size:12px;color:var(--text-3)">${esc(c.original || '')}</div></div>
+          </a>`).join('')}
+      </div>
+    </div>`;
+  hydrateImages(app);
+}
+
+/* ==========================================================================
+   5. 整套备份与迁移 (#/transfer)
+   ========================================================================== */
+export async function renderTransfer(app) {
+  desktopHost.setTitle('整套备份与迁移', app);
+  app.innerHTML = `<div class="container"><div class="page-loader"><div class="spinner"></div><span>正在检查档案备份状态…</span></div></div>`;
+
+  const [backupsRes, healthRes] = await Promise.allSettled([
+    api.get('/api/played/backups'),
+    api.get('/api/health'),
+  ]);
+  const backups = backupsRes.status === 'fulfilled' ? backupsRes.value : { backups: [], recent: [] };
+  const isDesktop = healthRes.status === 'fulfilled' && !!healthRes.value?.desktopMode;
+
+  let stagedArchive = null;
+  let stagedPreview = null;
+
+  app.innerHTML = `
+    <div class="container" style="max-width:920px">
+      <div class="section-head">
+        <h2 class="section-title">设置与备份</h2>
+      </div>
+      <div class="tabs-bar">
+        <a class="tab-btn" href="#/settings">偏好设置</a>
+        <a class="tab-btn active" href="#/transfer">整套备份与迁移</a>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h3 class="panel-title">整套档案操作（played.json + favorites.json）</h3></div>
+        ${!isDesktop ? '<p style="color:var(--amber)">提示：当前未以独立桌面模式运行，部分整套原子恢复端点仅在独立桌面模式下启用。</p>' : ''}
+        <div style="display:flex;flex-wrap:wrap;gap:10px">
+          <button class="btn btn-primary" id="tfExport">保存整套备份 (.vndb-archive.json)</button>
+          <label class="btn" style="cursor:pointer">选择整套备份预检恢复…<input type="file" id="tfFile" accept=".json" hidden /></label>
+          <label class="btn accent-soft" style="cursor:pointer">从旧版 data 目录迁入…<input type="file" id="tfDir" webkitdirectory directory multiple hidden /></label>
+          <button class="btn" id="tfLatest">预检最近的自动恢复点</button>
+        </div>
+        <div id="tfPreviewBox" style="margin-top:16px"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h3 class="panel-title">本地快照与最近操作留痕</h3></div>
+        <div class="list-stack">
+          ${(backups.recent || []).slice(0, 12).map((log) => `
+            <div style="display:flex;justify-content:space-between;padding:8px 12px;border-radius:9px;background:var(--surface-2);font-size:12.5px">
+              <span><strong>${esc(log.op)}</strong> ${log.vn ? esc(log.vn) : ''} ${log.count != null ? `（总计 ${log.count} 条）` : ''}</span>
+              <span style="color:var(--text-3);font-family:var(--mono)">${esc((log.at || '').replace('T', ' ').slice(0, 19))}</span>
+            </div>`).join('') || '<div style="color:var(--text-3)">暂无操作日志</div>'}
+        </div>
+      </div>
+    </div>`;
+
+  const previewBox = app.querySelector('#tfPreviewBox');
+  const showPreview = (archive, preview, sourceLabel) => {
+    stagedArchive = archive;
+    stagedPreview = preview;
+    previewBox.innerHTML = `
+      <div style="padding:16px;border-radius:12px;background:var(--surface-2);border:1px solid var(--border-strong)">
+        <div style="font-weight:800;margin-bottom:8px">预检结果（来源：${esc(sourceLabel)}）</div>
+        <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:13px;margin-bottom:12px">
+          <span class="chip">游玩档案：${preview.played.before} → ${preview.played.after}（+${preview.played.added} / 改${preview.played.changed} / 删${preview.played.removed}）</span>
+          <span class="chip">收藏夹：${preview.favorites.before} → ${preview.favorites.after}（+${preview.favorites.added} / 改${preview.favorites.changed} / 删${preview.favorites.removed}）</span>
+        </div>
+        ${preview.identical
+          ? '<div style="color:var(--emerald)">当前档案与备份内容完全一致，无需替换。</div>'
+          : `<div style="display:flex;gap:10px">
+               <button class="btn btn-danger" id="tfCommit">确认整套替换本版档案（替换前自动留恢复点）</button>
+               <button class="btn" id="tfDiscard">放弃预检</button>
+             </div>`}
+      </div>`;
+    previewBox.querySelector('#tfDiscard')?.addEventListener('click', () => { stagedArchive = null; stagedPreview = null; previewBox.innerHTML = ''; });
+    previewBox.querySelector('#tfCommit')?.addEventListener('click', async () => {
+      if (!confirm('确认用该整套备份替换当前游玩档案与收藏夹吗？替换前系统会自动保存当前状态作为恢复点。')) return;
+      try {
+        const res = await api.post('/api/played/transfer/restore', { archive: stagedArchive, token: stagedPreview.token });
+        await refreshPersonalMaps();
+        toast(`替换成功并核对完成！游玩 ${res.played} 条，收藏 ${res.favorites} 条`, 'ok', 4000);
+        renderTransfer(app);
+      } catch (err) { toast('恢复失败：' + err.message, 'err'); }
+    });
+  };
+
+  app.querySelector('#tfExport')?.addEventListener('click', async () => {
+    try {
+      const archive = await api.get('/api/played/transfer/export');
+      downloadText(`vndb-backup-${new Date().toISOString().slice(0, 10)}.vndb-archive.json`, JSON.stringify(archive, null, 2));
+      toast('整套备份已保存', 'ok');
+    } catch (err) { toast(err.message, 'err'); }
+  });
+
+  app.querySelector('#tfFile')?.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    try {
+      const archive = JSON.parse(await f.text());
+      const preview = await api.post('/api/played/transfer/preview', { archive });
+      showPreview(archive, preview, f.name);
+    } catch (err) { toast('预检失败：' + err.message, 'err'); }
+  });
+
+  app.querySelector('#tfDir')?.addEventListener('change', async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (!files.length) return;
+    try {
+      const findFile = (name) => files.find((f) => f.name.toLowerCase() === name && (f.webkitRelativePath.split('/').length <= 2));
+      const playedF = findFile('played.json');
+      if (!playedF) { toast('所选目录根部找不到 played.json，请选择旧版的 user-data\\data 文件夹', 'err', 4200); return; }
+      const favF = findFile('favorites.json');
+      const packFile = async (f) => {
+        const buf = await f.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        const hashBuf = await crypto.subtle.digest('SHA-256', bytes);
+        const sha256 = Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        return { sha256, data: btoa(bin) };
+      };
+      const archive = {
+        format: 'vndb-wpf-archive',
+        version: 1,
+        createdAt: new Date().toISOString(),
+        played: await packFile(playedF),
+        favorites: favF ? await packFile(favF) : null,
+      };
+      const preview = await api.post('/api/played/transfer/preview', { archive });
+      showPreview(archive, preview, `旧版目录（含 played.json${favF ? ' + favorites.json' : ''}）`);
+    } catch (err) { toast('读取旧版目录失败：' + err.message, 'err'); }
+    finally { e.target.value = ''; }
+  });
+
+  app.querySelector('#tfLatest')?.addEventListener('click', async () => {
+    try {
+      const archive = await api.get('/api/played/transfer/latest');
+      const preview = await api.post('/api/played/transfer/preview', { archive });
+      showPreview(archive, preview, '最近自动恢复点');
+    } catch (err) { toast(err.message, 'err'); }
+  });
+}
+
+/* ==========================================================================
+   6. 偏好设置 (#/settings)
+   ========================================================================== */
+export async function renderSettings(app) {
+  desktopHost.setTitle('偏好设置', app);
+  const health = await api.get('/api/health').catch(() => ({}));
+  const s = state.settings;
+
+  app.innerHTML = `
+    <div class="container" style="max-width:920px">
+      <div class="section-head">
+        <h2 class="section-title">设置与备份</h2>
+      </div>
+      <div class="tabs-bar">
+        <a class="tab-btn active" href="#/settings">偏好设置</a>
+        <a class="tab-btn" href="#/transfer">整套备份与迁移</a>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h3 class="panel-title">窗口与后台运行</h3></div>
+        <div class="switch-row">
+          <div>
+            <div style="font-weight:700">缩小（—）或关闭（×）主窗口时最小化到右下角系统托盘</div>
+            <div style="font-size:12.5px;color:var(--text-3)">开启后点击最小化或关闭都会收进右下角系统托盘后台运行（点击托盘图标即刻恢复）；右键托盘图标可彻底退出</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="setTray" ${s.minimizeToTray ? 'checked' : ''} /><span class="slider"></span></label>
+        </div>
+        <div class="switch-row">
+          <div>
+            <div style="font-weight:700">成人向封面与截图安全模糊</div>
+            <div style="font-size:12.5px;color:var(--text-3)">对 VNDB 标注含露骨内容的海报/截图默认应用高斯模糊，点击大图仍可查看</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="setBlur" ${s.blurAdult ? 'checked' : ''} /><span class="slider"></span></label>
+        </div>
+        <div class="switch-row">
+          <div>
+            <div style="font-weight:700">界面配色主题</div>
+            <div style="font-size:12.5px;color:var(--text-3)">深色沉浸黑曜石主题（推荐）或清爽通透浅色主题</div>
+          </div>
+          <div class="segmented" id="setThemeSeg">
+            <button type="button" class="${s.theme === 'dark' ? 'active' : ''}" data-th="dark">🌙 深色沉浸</button>
+            <button type="button" class="${s.theme === 'light' ? 'active' : ''}" data-th="light">☀️ 清爽浅色</button>
+          </div>
+        </div>
+        <div class="switch-row">
+          <div>
+            <div style="font-weight:700">作品发现默认数据源</div>
+            <div style="font-size:12.5px;color:var(--text-3)">本地目录 6 万+ 作品毫秒瞬时检索；VNDB 实时接口支持平台/语言/标签精筛</div>
+          </div>
+          <div class="segmented" id="setScopeSeg">
+            <button type="button" class="${s.defaultScope === 'local' ? 'active' : ''}" data-sc="local">本地目录</button>
+            <button type="button" class="${s.defaultScope === 'vndb' ? 'active' : ''}" data-sc="vndb">VNDB 实时</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><h3 class="panel-title">运行状态与图片代理诊断</h3></div>
+        <div class="kv-list">
+          <div class="kv-item">
+            <span class="kv-k">图片代理与缓存管线</span>
+            <span class="kv-v">当前线路：<strong>${esc(health.media?.proxy || 'direct')}</strong> · 磁盘命中 ${health.media?.hits ?? 0} 次 · 新拉取 ${health.media?.fetched ?? 0} 次 · 自动重试 ${health.media?.retries ?? 0} 次</span>
+          </div>
+          <div class="kv-item">
+            <span class="kv-k">VNDB API 缓存</span>
+            <span class="kv-v">内存缓存 ${health.vndb?.cacheEntries ?? 0} 条 · 请求 ${health.vndb?.requests ?? 0} 次 · 命中 ${health.vndb?.hits ?? 0} 次</span>
+          </div>
+          <div class="kv-item">
+            <span class="kv-k">阅读翻译引擎</span>
+            <span class="kv-v">译文缓存 ${health.translator?.cacheSize ?? 0} 条 · 排队中 ${health.translator?.pendingQueue ?? 0} 条</span>
+          </div>
+        </div>
+      </div>
+    </div>`;
+
+  app.querySelector('#setTray').addEventListener('change', async (e) => {
+    await saveSettings({ minimizeToTray: e.target.checked });
+    toast(e.target.checked ? '已开启：关闭窗口时最小化到托盘后台' : '已关闭：关闭主窗口时直接退出程序', 'ok');
+  });
+  app.querySelector('#setBlur').addEventListener('change', async (e) => {
+    await saveSettings({ blurAdult: e.target.checked });
+    toast(e.target.checked ? '已开启成人图安全模糊' : '已关闭成人图模糊', 'info');
+  });
+  app.querySelectorAll('#setThemeSeg button').forEach((b) => {
+    b.addEventListener('click', async () => {
+      applyTheme(b.dataset.th);
+      await saveSettings({ theme: b.dataset.th });
+      renderSettings(app);
+    });
+  });
+  app.querySelectorAll('#setScopeSeg button').forEach((b) => {
+    b.addEventListener('click', async () => {
+      await saveSettings({ defaultScope: b.dataset.sc });
+      renderSettings(app);
+    });
+  });
+}

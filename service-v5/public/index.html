@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VNDB 中文站 · 视觉小说典藏馆</title>
+<link rel="icon" href="/favicon.ico" type="image/x-icon">
+<link rel="stylesheet" href="/styles.css">
+<script>
+(function () {
+  var t = 'dark';
+  try {
+    var saved = localStorage.getItem('vndb-ui-theme');
+    if (saved === 'light' || saved === 'dark') t = saved;
+  } catch (e) {}
+  document.documentElement.setAttribute('data-theme', t);
+})();
+</script>
+</head>
+<body>
+<div class="app-shell" id="appShell">
+  <!-- 精简左侧导航栏 -->
+  <aside class="sidebar" id="sidebar" aria-label="主导航">
+    <div class="sidebar-brand">
+      <a href="#/" class="brand-link" title="回到首页">
+        <span class="brand-logo" aria-hidden="true">
+          <img src="/brand-icon.png" alt="" width="28" height="28" style="border-radius:8px;display:block;object-fit:cover" />
+        </span>
+        <span class="brand-text">
+          <strong>VNDB</strong>
+          <small>视觉小说典藏馆</small>
+        </span>
+      </a>
+      <button class="icon-btn sidebar-collapse-btn" id="sidebarToggle" title="折叠 / 展开侧栏" aria-label="折叠或展开侧栏">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+      </button>
+    </div>
+
+    <div class="sidebar-scroll">
+      <div class="nav-group">
+        <div class="nav-row">
+          <a class="nav-item" href="#/" data-route="home">
+            <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.8V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.8"/></svg></span>
+            <span class="nav-label">首页</span>
+          </a>
+          <button class="nav-pop" data-tab-open="#/" title="新标签打开">＋</button>
+        </div>
+        <div class="nav-row">
+          <a class="nav-item" href="#/rank" data-route="rank">
+            <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M8 21h8M12 17v4M7 4h10v6a5 5 0 0 1-10 0V4z"/><path d="M7 6H4v2a3 3 0 0 0 3 3M17 6h3v2a3 3 0 0 1-3 3"/></svg></span>
+            <span class="nav-label">排行榜</span>
+          </a>
+          <button class="nav-pop" data-tab-open="#/rank" title="新标签打开">＋</button>
+        </div>
+        <div class="nav-row">
+          <a class="nav-item" href="#/vn" data-route="vn">
+            <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="m15.6 8.4-2.2 5.4-5.4 2.2 2.2-5.4z"/></svg></span>
+            <span class="nav-label">作品发现</span>
+          </a>
+          <button class="nav-pop" data-tab-open="#/vn" title="新标签打开">＋</button>
+        </div>
+        <div class="nav-row">
+          <a class="nav-item" href="#/recommend" data-route="recommend">
+            <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="m12 3 2.4 5.7 6.1.5-4.7 4 1.4 6-5.2-3.2-5.2 3.2 1.4-6-4.7-4 6.1-.5z"/></svg></span>
+            <span class="nav-label">为我推荐</span>
+          </a>
+          <button class="nav-pop" data-tab-open="#/recommend" title="新标签打开">＋</button>
+        </div>
+      </div>
+
+      <div class="nav-divider"></div>
+
+      <div class="nav-group">
+        <div class="nav-row">
+          <a class="nav-item" href="#/played" data-route="played">
+            <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 10h8M8 14h5"/></svg></span>
+            <span class="nav-label">游玩档案</span>
+            <span class="nav-badge" id="navPlayedBadge" hidden>0</span>
+          </a>
+          <button class="nav-pop" data-tab-open="#/played" title="新标签打开游玩档案">＋</button>
+        </div>
+        <div class="nav-row">
+          <a class="nav-item" href="#/favorites" data-route="favorites">
+            <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M6 4h12a1 1 0 0 1 1 1v16l-7-4.5L5 21V5a1 1 0 0 1 1-1z"/></svg></span>
+            <span class="nav-label">收藏夹</span>
+            <span class="nav-badge" id="navFavBadge" hidden>0</span>
+          </a>
+          <button class="nav-pop" data-tab-open="#/favorites" title="新标签打开收藏夹">＋</button>
+        </div>
+      </div>
+
+      <div class="nav-divider"></div>
+
+      <!-- 低频资料库折叠收纳，不占日常视觉注意力 -->
+      <details class="nav-collapse" id="navLibraryGroup">
+        <summary class="nav-collapse-head">
+          <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span>
+          <span class="nav-label">资料库</span>
+          <span class="nav-caret">▾</span>
+        </summary>
+        <div class="nav-sublist">
+          <a class="nav-item sub" href="#/tags" data-route="tags"><span class="nav-label">作品标签</span></a>
+          <a class="nav-item sub" href="#/producers" data-route="producers"><span class="nav-label">制作社团</span></a>
+          <a class="nav-item sub" href="#/characters" data-route="characters"><span class="nav-label">登场角色</span></a>
+          <a class="nav-item sub" href="#/releases" data-route="releases"><span class="nav-label">发售版本</span></a>
+          <a class="nav-item sub" href="#/traits" data-route="traits"><span class="nav-label">角色属性</span></a>
+        </div>
+      </details>
+    </div>
+
+    <div class="sidebar-footer">
+      <a class="nav-item" href="#/settings" data-route="settings">
+        <span class="nav-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
+        <span class="nav-label">设置与备份</span>
+      </a>
+    </div>
+  </aside>
+
+  <!-- 右侧主区 -->
+  <div class="workspace">
+    <!-- 浏览器式顶部多标签栏 -->
+    <div class="browser-tabbar" id="browserTabbar" role="tablist" aria-label="已打开的标签页">
+      <div class="tab-strip" id="tabStrip"></div>
+      <button class="tab-new-btn" id="btnNewTab" title="新建标签页 (Ctrl+T)" aria-label="新建标签页">＋</button>
+    </div>
+
+    <!-- 精简顶栏 -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="history-btns">
+          <button class="icon-btn" id="btnBack" title="后退 (Alt+←)" aria-label="后退">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <button class="icon-btn" id="btnForward" title="前进 (Alt+→)" aria-label="前进">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18l6-6-6-6"/></svg>
+          </button>
+        </div>
+
+        <form class="spotlight-search" id="globalSearchForm" role="search">
+          <svg class="search-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input type="search" id="globalSearchInput" placeholder="搜索作品名、中文译名、厂商、标签…" autocomplete="off" />
+          <kbd class="kbd">Ctrl K</kbd>
+        </form>
+      </div>
+
+      <div class="topbar-actions">
+        <button class="pill-btn accent-soft" id="btnPopPlayed" title="在顶部打开或切换到游玩档案标签页">
+          <span>＋ 游玩档案</span>
+        </button>
+        <button class="icon-btn" id="btnThemeToggle" title="切换深色 / 浅色主题">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        </button>
+        <button class="icon-btn" id="btnHideToTray" title="最小化到托盘后台" hidden>
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 18h14"/><path d="M12 4v10m0 0-4-4m4 4 4-4"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main id="app" class="main-view" tabindex="-1">
+      <div class="page-loader">
+        <div class="spinner"></div>
+        <span>正在加载…</span>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- 弹窗 / 抽屉 -->
+<div id="modalHost" class="modal-host" hidden></div>
+
+<!-- 截图大图灯箱 -->
+<div id="lightbox" class="lightbox" role="dialog" aria-modal="true" hidden>
+  <button class="lb-btn lb-close" id="lbClose" aria-label="关闭">✕</button>
+  <button class="lb-btn lb-prev" id="lbPrev" aria-label="上一张">‹</button>
+  <div class="lb-stage">
+    <img id="lbImg" alt="预览大图" />
+    <div class="lb-caption" id="lbCaption"></div>
+  </div>
+  <button class="lb-btn lb-next" id="lbNext" aria-label="下一张">›</button>
+</div>
+
+<!-- 轻提示 -->
+<div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+<script type="module" src="/js/app.js"></script>
+</body>
+</html>

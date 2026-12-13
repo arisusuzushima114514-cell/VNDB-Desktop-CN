@@ -1,0 +1,35 @@
+# 运行时个人档案与缓存（绝不提交到 GitHub）
+user-data/
+service-v5/data/played.json
+service-v5/data/played.json.bak
+service-v5/data/played.log.jsonl
+service-v5/data/favorites.json
+service-v5/data/favorites.json.bak
+service-v5/data/desktop-settings.json
+service-v5/data/backups/
+service-v5/data/transfer-backups/
+service-v5/data/cache/
+service-v5/data/media-cache/
+
+# 编译产物与随包大体积二进制
+VNDB-WPF.exe
+VNDB-WPF-*.exe
+*.dll
+service-v5/node.exe
+service-v5/Node-LICENSE.txt
+/vndb-app-icon.ico
+/app.ico
+
+# 日志、临时文件与本地编辑器配置
+*.log
+*.tmp
+*.bak
+.verify-tmp*
+.vs/
+.vscode/
+.idea/
+desktop-src/bin/
+desktop-src/obj/
+node_modules/
+Thumbs.db
+.DS_Store
