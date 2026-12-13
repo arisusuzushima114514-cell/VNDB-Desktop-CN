@@ -146,10 +146,11 @@ try {
       if (req.method === 'POST' && u.pathname === '/v1/chat/completions') {
         const reqBody = JSON.parse(bodyStr || '{}');
         const userMsg = reqBody?.messages?.[1]?.content || '';
-        const batchMatch = /\{"items":\[[\s\S]*\]\}/.exec(userMsg);
+        const idx = userMsg.lastIndexOf('{"items":[');
         let content = '<think>reasoning...</think>在宁静的海滨小镇，樱花树下的一次偶然邂逅彻底改变了他们的命运。';
-        if (batchMatch) {
-          const arr = JSON.parse(batchMatch[0]).items || [];
+        if (idx !== -1) {
+          const parsed = JSON.parse(userMsg.slice(idx));
+          const arr = parsed.items || [];
           content = JSON.stringify({ items: arr.map((s) => `AI译:${s}`) });
         } else if (userMsg.includes('Time Loop')) {
           content = '时间循环';
