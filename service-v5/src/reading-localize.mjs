@@ -69,9 +69,9 @@ export class ReadingLocalizer extends Localizer {
     return result;
   }
 
-  async #aiMap(list, domain = 'term') {
+  #aiLookup(list, domain = 'term', { priority = false } = {}) {
     if (!this.ai || !this.ai.isFullTranslateEnabled() || !list.length) return new Map();
-    return this.ai.translateTerms(list, { domain });
+    return this.ai.lookupAndEnqueueTerms(list, { domain, priority }).map;
   }
 
   async vnList(items) {
@@ -80,7 +80,7 @@ export class ReadingLocalizer extends Localizer {
     const missingTitles = rows
       .filter(r => r.title && r.title.titleSource === 'original' && clean(r.title.display))
       .map(r => r.title.display);
-    const tMap = await this.#aiMap(missingTitles, 'title');
+    const tMap = this.#aiLookup(missingTitles, 'title', { priority: true });
     if (!tMap.size) return rows;
     return rows.map(r => {
       if (r.title?.titleSource === 'original' && tMap.has(r.title.display)) {
@@ -99,7 +99,9 @@ export class ReadingLocalizer extends Localizer {
     }));
 
     if (this.ai?.isFullTranslateEnabled()) {
-      const untranslatedTags = row.tags.filter(t => t.nameSource === 'original' && clean(t.original)).map(t => t.original);
+      // 优先入队可见的无剧透标签 + 标题，剧透标签与备注次优先，全部 0ms 零阻塞
+      const visibleTags = row.tags.filter(t => t.nameSource === 'original' && (t.spoiler || 0) === 0 && clean(t.original)).map(t => t.original);
+      const spoilerTags = row.tags.filter(t => t.nameSource === 'original' && (t.spoiler || 0) > 0 && clean(t.original)).map(t => t.original);
       const untranslatedTitles = [];
       if (row.title?.titleSource === 'original' && clean(row.title.display)) untranslatedTitles.push(row.title.display);
       for (const r of row.relations) if (r.titleSource === 'original' && clean(r.title)) untranslatedTitles.push(r.title);
@@ -108,16 +110,17 @@ export class ReadingLocalizer extends Localizer {
       for (const g of row.staff || []) for (const s of g.list || []) if (clean(s.note)) untranslatedNotes.push(s.note);
       for (const v of row.va || []) if (clean(v.note)) untranslatedNotes.push(v.note);
 
-      const [tagMap, titleMap, noteMap] = await Promise.all([
-        this.#aiMap(untranslatedTags, 'tag'),
-        this.#aiMap(untranslatedTitles, 'title'),
-        this.#aiMap(untranslatedNotes, 'note'),
-      ]);
+      const visTagMap = this.#aiLookup(visibleTags, 'tag', { priority: true });
+      const titleMap = this.#aiLookup(untranslatedTitles, 'title', { priority: true });
+      const spTagMap = this.#aiLookup(spoilerTags, 'tag', { priority: false });
+      const noteMap = this.#aiLookup(untranslatedNotes, 'note', { priority: false });
 
-      if (tagMap.size) {
-        row.tags = row.tags.map(t => (t.nameSource === 'original' && tagMap.has(t.original))
-          ? { ...t, name: tagMap.get(t.original), nameSource: 'ai' }
-          : t);
+      if (visTagMap.size || spTagMap.size) {
+        row.tags = row.tags.map(t => {
+          if (t.nameSource !== 'original') return t;
+          const hit = visTagMap.get(t.original) || spTagMap.get(t.original);
+          return hit ? { ...t, name: hit, nameSource: 'ai' } : t;
+        });
       }
       if (titleMap.size) {
         if (row.title?.titleSource === 'original' && titleMap.has(row.title.display)) {
@@ -152,7 +155,7 @@ export class ReadingLocalizer extends Localizer {
       if (clean(r.title?.display)) titles.push(r.title.display);
       for (const v of r.vns || []) if (clean(v.title?.display)) titles.push(v.title.display);
     }
-    const tMap = await this.#aiMap(titles, 'title');
+    const tMap = this.#aiLookup(titles, 'title', { priority: false });
     if (!tMap.size) return rows;
     return rows.map(r => ({
       ...r,
@@ -174,7 +177,7 @@ export class ReadingLocalizer extends Localizer {
     if (this.ai?.isFullTranslateEnabled()) {
       const titles = [];
       for (const c of rows) for (const v of c.vns || []) if (clean(v.title?.display)) titles.push(v.title.display);
-      const tMap = await this.#aiMap(titles, 'title');
+      const tMap = this.#aiLookup(titles, 'title', { priority: false });
       if (tMap.size) {
         for (const c of rows) {
           c.vns = (c.vns || []).map(v => tMap.has(v.title?.display)
@@ -193,7 +196,7 @@ export class ReadingLocalizer extends Localizer {
     const aiOn = Boolean(this.ai?.isFullTranslateEnabled());
     if (aiOn) {
       const untranslated = projected.filter(d => d.nameSource === 'original' && clean(d.original)).map(d => d.original);
-      const tagMap = await this.#aiMap(untranslated, 'tag');
+      const tagMap = this.#aiLookup(untranslated, 'tag', { priority: true });
       if (tagMap.size) {
         for (let i = 0; i < projected.length; i++) {
           if (projected[i].nameSource === 'original' && tagMap.has(projected[i].original)) {
@@ -203,7 +206,6 @@ export class ReadingLocalizer extends Localizer {
       }
     }
     return projected.map((detail, i) => {
-      // Preserve curated summary; when external AI is active, also translate full description.
       return withDescription && translateDescription && (aiOn || !detail.definition)
         ? this.description(detail, items[i].description)
         : detail;
@@ -223,7 +225,7 @@ export class ReadingLocalizer extends Localizer {
         if (d.nameSource === 'original' && clean(d.original)) terms.push(d.original);
         if (clean(d.groupName)) terms.push(d.groupName);
       }
-      const trMap = await this.#aiMap(terms, 'trait');
+      const trMap = this.#aiLookup(terms, 'trait', { priority: true });
       if (trMap.size) {
         for (let i = 0; i < projected.length; i++) {
           const d = projected[i];

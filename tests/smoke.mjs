@@ -370,9 +370,21 @@ try {
   assert.equal(testOpenAi.ok, true);
   assert.ok(testOpenAi.translated.includes('海滨小镇') && !testOpenAi.translated.includes('<think>'));
 
-  // Verify full-site AI translation covers local browse untranslated titles & caches them
+  // Verify non-blocking full-site AI term queue + /api/ai-translate/terms/poll
   const browseAi = await (await fetch(`${base}/api/browse?results=5`, { headers: { Cookie: cookie } })).json();
   assert.ok(Array.isArray(browseAi.items) && browseAi.items.length > 0);
+  let pollRes = null;
+  for (let i = 0; i < 10; i++) {
+    pollRes = await (await fetch(`${base}/api/ai-translate/terms/poll`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ items: [{ domain: 'tag', text: 'Time Loop' }, { domain: 'trait', text: 'Blue Eyes' }] }),
+    })).json();
+    if (pollRes.resolved?.['tag\u0000Time Loop'] && pollRes.resolved?.['trait\u0000Blue Eyes']) break;
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  assert.ok(pollRes?.resolved?.['tag\u0000Time Loop']?.includes('Time Loop'));
+  assert.ok(pollRes?.resolved?.['trait\u0000Blue Eyes']?.includes('Blue Eyes'));
   const aiCfgAfter = await (await fetch(`${base}/api/ai-translate/config`, { headers: { Cookie: cookie } })).json();
   assert.equal(aiCfgAfter.fullTranslate, true);
 

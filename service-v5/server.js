@@ -233,10 +233,10 @@ const reading = new ReadingTranslator({
     {
       name: '外部 AI',
       enabled: () => aiTranslator.isActive(),
-      batchSize: 12,
-      batchBytes: 3600,
+      batchSize: 24,
+      batchBytes: 6400,
       maxUnits: MAX_EXCERPT_UNITS,
-      maxCalls: 12,
+      maxCalls: 8,
       separatorBytes: 0,
       requireProgress: true,
       async send(texts, from) {
@@ -822,7 +822,7 @@ const routes = {
       const missing = res.items
         .filter((it) => it.title && !it.title.zhNative && it.title.titleSource !== 'catalog-zh' && it.title.display)
         .map((it) => it.title.display);
-      const tMap = await aiTranslator.translateTerms(missing, { domain: 'title' });
+      const tMap = aiTranslator.lookupAndEnqueueTerms(missing, { domain: 'title', priority: false }).map;
       if (tMap.size) {
         res.items = res.items.map((it) => (it.title && tMap.has(it.title.display))
           ? { ...it, title: { ...it.title, display: tMap.get(it.title.display), translated: true, titleSource: 'ai' } }
@@ -1201,10 +1201,8 @@ const routes = {
         for (const r of c.reasons?.positive || []) if (r.label) tagTexts.push(r.label);
         for (const r of c.reasons?.negative || []) if (r.label) tagTexts.push(r.label);
       }
-      const [tMap, titleMap] = await Promise.all([
-        aiTranslator.translateTerms(tagTexts, { domain: 'tag' }),
-        aiTranslator.translateTerms(titleTexts, { domain: 'title' }),
-      ]);
+      const tMap = aiTranslator.lookupAndEnqueueTerms(tagTexts, { domain: 'tag', priority: false }).map;
+      const titleMap = aiTranslator.lookupAndEnqueueTerms(titleTexts, { domain: 'title', priority: false }).map;
       for (const d of [...topPos, ...topNeg]) if (tMap.has(d.label)) d.label = tMap.get(d.label);
       for (const c of cards) {
         if (!c.zhTitle && titleMap.has(c.title)) c.zhTitle = titleMap.get(c.title);
@@ -1241,7 +1239,7 @@ const routes = {
     const topPos = topDims(R.profile, R.tagDict, 1, 40);
     const topNeg = topDims(R.profile, R.tagDict, -1, 40);
     if (aiTranslator.isFullTranslateEnabled()) {
-      const tMap = await aiTranslator.translateTerms([...topPos, ...topNeg].map((d) => d.label), { domain: 'tag' });
+      const tMap = aiTranslator.lookupAndEnqueueTerms([...topPos, ...topNeg].map((d) => d.label), { domain: 'tag', priority: false }).map;
       for (const d of [...topPos, ...topNeg]) if (tMap.has(d.label)) d.label = tMap.get(d.label);
     }
     return {
@@ -1392,6 +1390,7 @@ const routes = {
     override: ctx.body?.config || null,
   }),
   'POST /api/ai-translate/models': async (ctx) => aiTranslator.listModels(ctx.body?.config || ctx.body || null),
+  'POST /api/ai-translate/terms/poll': async (ctx) => aiTranslator.pollTerms(ctx.body?.items || []),
   'POST /api/ai-translate/clear-cache': async () => {
     const readingCleared = reading.clearCache();
     const termCleared = aiTranslator.clearCache();

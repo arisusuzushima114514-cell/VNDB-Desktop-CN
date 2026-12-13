@@ -6,6 +6,7 @@ import { api, state, desktopHost, hydrateImages, refreshPersonalMaps, refreshVnd
 import {
   esc, fmtRating, ratingTier, vnTitle, posterCard, listRowCard, wireCardContainer,
   renderVndbText, toast, openPlayedModal, openQuickAddPlayedModal, openFavoriteNoteModal, openVndbImportModal, openLightbox,
+  aiTermAttr, hydrateAiTerms,
 } from './ui.js';
 
 function attachReadingDescription(host, { description, descriptionOriginal, descriptionTranslation }) {
@@ -747,7 +748,7 @@ export async function renderTags(app, query) {
         ${(data.items || []).map((t) => `
           <a class="panel" href="#/tag/${esc(t.id)}" style="margin:0;padding:13px 15px;display:flex;flex-direction:column;gap:4px">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-              <strong style="font-size:14px">${esc(t.name)}</strong>
+              <strong style="font-size:14px"${aiTermAttr('tag', t.original, t.nameSource !== 'original')}>${esc(t.name)}</strong>
               <span class="chip">${t.vnCount != null ? t.vnCount.toLocaleString() : '—'}</span>
             </div>
             <div style="font-size:11.5px;color:var(--text-3)">${esc(t.original)} · ${esc(t.id)}</div>
@@ -768,6 +769,7 @@ export async function renderTags(app, query) {
   app.querySelectorAll('[data-pg]').forEach((b) => b.addEventListener('click', () => {
     desktopHost.navigate('#/tags?' + new URLSearchParams({ q, category, page: b.dataset.pg }), app);
   }));
+  hydrateAiTerms(app);
 }
 
 export async function renderTagDetail(app, id) {
@@ -780,7 +782,7 @@ export async function renderTagDetail(app, id) {
       <div class="panel">
         <div class="panel-head">
           <div>
-            <h2 class="section-title">${esc(tag.name)}</h2>
+            <h2 class="section-title"${aiTermAttr('tag', tag.original, tag.nameSource !== 'original')}>${esc(tag.name)}</h2>
             <div class="section-sub">${esc(tag.original)} · ${esc(tag.id)} · ${tag.vnCount?.toLocaleString() || 0} 部作品</div>
           </div>
           <a class="btn btn-primary" href="#/vn?scope=vndb&tag=${esc(tag.id)}">在发现页筛选此标签 →</a>
@@ -971,7 +973,7 @@ export async function renderReleases(app, query) {
           <div class="list-card" style="grid-template-columns:100px minmax(0,1fr) auto;cursor:default">
             <div style="font-family:var(--mono);font-size:12.5px;color:var(--text-2)">${esc(r.released || '未定')}</div>
             <div class="list-info">
-              <div class="list-title" style="font-size:14.5px">${esc(r.title?.display || r.id)}</div>
+              <div class="list-title" style="font-size:14.5px"${aiTermAttr('title', r.title?.display || '', r.title?.titleSource === 'ai')}>${esc(r.title?.display || r.id)}</div>
               <div class="list-chips" style="margin-top:6px">
                 ${(r.vns || []).map((v) => `<a class="chip clickable active" href="#/vn/${esc(v.id)}">${esc(v.title?.display || v.id)}</a>`).join('')}
                 ${(r.languages || []).map((l) => `<span class="chip">${esc(l.label)}</span>`).join('')}
@@ -994,6 +996,7 @@ export async function renderReleases(app, query) {
   app.querySelectorAll('[data-pg]').forEach((b) => b.addEventListener('click', () => {
     desktopHost.navigate('#/releases?' + new URLSearchParams({ q, page: b.dataset.pg }), app);
   }));
+  hydrateAiTerms(app);
 }
 
 export async function renderTraits(app, query) {
@@ -1014,8 +1017,8 @@ export async function renderTraits(app, query) {
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px">
         ${(data.items || []).map((t) => `
           <a class="panel" href="#/trait/${esc(t.id)}" style="margin:0;padding:13px 15px">
-            <div style="display:flex;justify-content:space-between;gap:6px"><strong>${esc(t.name)}</strong><span class="chip">${t.charCount ?? ''}</span></div>
-            <div style="font-size:11.5px;color:var(--text-3);margin-top:3px">${esc(t.groupName || '')} · ${esc(t.original)}</div>
+            <div style="display:flex;justify-content:space-between;gap:6px"><strong${aiTermAttr('trait', t.original, t.nameSource !== 'original')}>${esc(t.name)}</strong><span class="chip">${t.charCount ?? ''}</span></div>
+            <div style="font-size:11.5px;color:var(--text-3);margin-top:3px"><span${aiTermAttr('trait', t.groupName || '')}>${esc(t.groupName || '')}</span> · ${esc(t.original)}</div>
           </a>`).join('')}
       </div>
       <div class="pager">
@@ -1031,6 +1034,7 @@ export async function renderTraits(app, query) {
   app.querySelectorAll('[data-pg]').forEach((b) => b.addEventListener('click', () => {
     desktopHost.navigate('#/traits?' + new URLSearchParams({ q, page: b.dataset.pg }), app);
   }));
+  hydrateAiTerms(app);
 }
 
 export async function renderTraitDetail(app, id) {
@@ -1041,8 +1045,8 @@ export async function renderTraitDetail(app, id) {
   app.innerHTML = `
     <div class="container">
       <div class="panel">
-        <h2 class="section-title">${esc(t.name)}</h2>
-        <div class="section-sub" style="margin-bottom:10px">${esc(t.original)} · ${esc(t.groupName || '')}</div>
+        <h2 class="section-title"${aiTermAttr('trait', t.original, t.nameSource !== 'original')}>${esc(t.name)}</h2>
+        <div class="section-sub" style="margin-bottom:10px">${esc(t.original)} · <span${aiTermAttr('trait', t.groupName || '')}>${esc(t.groupName || '')}</span></div>
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
           <span class="chip" data-reading-status hidden></span>
           <button type="button" class="btn btn-sm" data-reading-toggle hidden>查看原文</button>
@@ -1061,6 +1065,7 @@ export async function renderTraitDetail(app, id) {
     </div>`;
   attachReadingDescription(app, t);
   hydrateImages(app);
+  hydrateAiTerms(app);
 }
 
 /* ==========================================================================

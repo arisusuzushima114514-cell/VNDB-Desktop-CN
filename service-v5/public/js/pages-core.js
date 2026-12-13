@@ -6,6 +6,7 @@ import { api, state, desktopHost, mediaUrl, hydrateImages, refreshPersonalMaps, 
 import {
   esc, fmtRating, ratingTier, fmtMinutes, vnTitle, vnOrigTitle, isAdultImage,
   posterCard, listRowCard, wireCardContainer, renderVndbText, toast, openLightbox, openPlayedModal,
+  aiTermAttr, hydrateAiTerms,
 } from './ui.js';
 
 const paneTimers = new WeakMap();
@@ -561,7 +562,7 @@ export async function renderVnDetail(app, id, { keepScroll = false } = {}) {
             ${vn.classification?.adultContent?.status === 'no-sexual-content' ? '<span class="chip emerald">无性内容</span>' : ''}
             ${(vn.classification?.gameplay || []).map((g) => `<span class="chip active">${esc(g)}</span>`).join('')}
           </div>
-          <h1 class="detail-title">${esc(title)}</h1>
+          <h1 class="detail-title"${aiTermAttr('title', title, vn.title?.titleSource !== 'original')}>${esc(title)}</h1>
           <div class="detail-orig">
             ${orig && orig !== title ? esc(orig) : ''}
             ${vn.title?.romaji && vn.title.romaji !== orig ? ` · ${esc(vn.title.romaji)}` : ''}
@@ -842,7 +843,7 @@ export async function renderVnDetail(app, id, { keepScroll = false } = {}) {
               ? visibleTags.map((t) => `
                   <a class="chip clickable ${t.categoryId === 'ero' ? 'rose' : t.spoiler > 0 ? 'gold' : ''}"
                      href="#/tag/${esc(t.id)}" title="${esc(t.original)}${t.definition ? '\n' + t.definition : ''}">
-                    ${esc(t.name)} <span style="opacity:.65">${t.rating != null ? t.rating.toFixed(1) : ''}</span>
+                    <span${aiTermAttr('tag', t.original, t.nameSource !== 'original')}>${esc(t.name)}</span> <span style="opacity:.65">${t.rating != null ? t.rating.toFixed(1) : ''}</span>
                   </a>`).join('')
               : '<span style="color:var(--text-3)">当前剧透等级下暂无标签</span>'}
           </div>
@@ -854,7 +855,7 @@ export async function renderVnDetail(app, id, { keepScroll = false } = {}) {
             <div class="poster-grid">
               ${rels.map((r) => posterCard({
                 id: r.id,
-                title: { display: r.title, original: r.original },
+                title: { display: r.title, original: r.original, titleSource: r.titleSource || 'original' },
                 released: r.released,
                 rating: r.rating,
                 votecount: r.votecount,
@@ -867,6 +868,7 @@ export async function renderVnDetail(app, id, { keepScroll = false } = {}) {
         b.addEventListener('click', () => { spoilerLevel = Number(b.dataset.sp); renderTab('overview'); });
       });
       wireCardContainer(tabPanel, { onMutated: () => renderVnDetail(app, id) });
+      hydrateAiTerms(app);
     } else if (name === 'shots') {
       const shots = vn.screenshots || [];
       if (!shots.length) {
@@ -915,7 +917,7 @@ export async function renderVnDetail(app, id, { keepScroll = false } = {}) {
                 <div class="list-card" style="grid-template-columns:100px minmax(0,1fr) auto;cursor:default">
                   <div style="font-family:var(--mono);font-size:12.5px;color:var(--text-2)">${esc(r.released || '未定')}</div>
                   <div class="list-info">
-                    <div class="list-title" style="font-size:14px">${esc(r.title?.display || r.title?.original || r.id)}</div>
+                    <div class="list-title" style="font-size:14px"${aiTermAttr('title', r.title?.display || r.title?.original || '', r.title?.titleSource === 'ai')}>${esc(r.title?.display || r.title?.original || r.id)}</div>
                     <div class="list-chips" style="margin-top:6px">
                       ${(r.languages || []).map((l) => `<span class="chip">${esc(l.label)}${l.mtl ? ' (机翻)' : ''}</span>`).join('')}
                       ${(r.platforms || []).map((p) => `<span class="chip active">${esc(p.label)}</span>`).join('')}
@@ -927,6 +929,7 @@ export async function renderVnDetail(app, id, { keepScroll = false } = {}) {
                 </div>`).join('')}
             </div>` : '<div style="color:var(--text-3)">暂无发售版本记录</div>'}
         </div>`;
+      hydrateAiTerms(tabPanel);
     } else if (name === 'va') {
       const list = vn.va || [];
       tabPanel.innerHTML = `

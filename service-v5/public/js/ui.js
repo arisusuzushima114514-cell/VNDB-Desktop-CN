@@ -125,6 +125,83 @@ export function initLightbox() {
 
 /* ------------------------------------------------------------------ 卡片组件 */
 
+const AI_HAN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
+const AI_KANA_RE = /[\u3040-\u309f\u30a0-\u30ff]/;
+const AI_LETTER_RE = /[A-Za-z\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]/g;
+
+function needsAiText(s) {
+  if (!s || typeof s !== 'string') return false;
+  const t = s.trim();
+  if (t.length < 2 || t.length > 260) return false;
+  if (AI_KANA_RE.test(t)) return true;
+  const letters = (t.match(AI_LETTER_RE) || []).length;
+  if (!letters) return false;
+  const han = (t.match(AI_HAN_RE) || []).length;
+  return han / letters <= 0.5;
+}
+
+export function aiTermAttr(domain, text, skip = false) {
+  if (skip || !needsAiText(text)) return '';
+  return ` data-ai-domain="${esc(domain)}" data-ai-orig="${esc(text.trim())}"`;
+}
+
+const aiPollTimers = new WeakMap();
+
+/** 对容器内带 data-ai-orig 的未缓存标签/属性/标题做后台无感原地替换（零阻塞页面秒开）。 */
+export function hydrateAiTerms(root) {
+  if (!root || !state.aiTranslate?.active || state.aiTranslate.fullTranslate === false) return;
+  const prevTimer = aiPollTimers.get(root);
+  if (prevTimer) { clearTimeout(prevTimer); aiPollTimers.delete(root); }
+
+  let ticks = 0;
+  const step = async () => {
+    if (!root.isConnected || ++ticks > 32) { aiPollTimers.delete(root); return; }
+    const nodes = [...root.querySelectorAll('[data-ai-orig]')];
+    if (!nodes.length) { aiPollTimers.delete(root); return; }
+
+    const items = [];
+    const seen = new Set();
+    for (const el of nodes) {
+      const domain = el.dataset.aiDomain || 'term';
+      const text = (el.dataset.aiOrig || '').trim();
+      if (!text) continue;
+      const k = domain + '\u0000' + text;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      items.push({ domain, text });
+      if (items.length >= 160) break;
+    }
+    if (!items.length) { aiPollTimers.delete(root); return; }
+
+    try {
+      const res = await api.post('/api/ai-translate/terms/poll', { items });
+      const resolved = res?.resolved || {};
+      let remaining = 0;
+      for (const el of nodes) {
+        const domain = el.dataset.aiDomain || 'term';
+        const text = (el.dataset.aiOrig || '').trim();
+        const k = domain + '\u0000' + text;
+        if (resolved[k]) {
+          el.textContent = resolved[k];
+          delete el.dataset.aiOrig;
+          delete el.dataset.aiDomain;
+        } else if (text) {
+          remaining++;
+        }
+      }
+      if (remaining > 0 && (res?.pending > 0 || ticks < 3)) {
+        aiPollTimers.set(root, setTimeout(step, 800));
+      } else {
+        aiPollTimers.delete(root);
+      }
+    } catch {
+      aiPollTimers.delete(root);
+    }
+  };
+
+  aiPollTimers.set(root, setTimeout(step, 260));
+}
+
 export function posterCard(vn, { rank = null, extraHtml = '' } = {}) {
   const id = vn.id || vn.vn;
   const title = vnTitle(vn);
@@ -172,7 +249,7 @@ export function posterCard(vn, { rank = null, extraHtml = '' } = {}) {
         </div>
       </div>
       <div class="poster-body">
-        <div class="poster-title">${esc(title)}</div>
+        <div class="poster-title"${aiTermAttr('title', title, Boolean(vn.title?.zhNative || vn.zhTitle || vn.title?.titleSource === 'catalog-zh' || vn.title?.titleSource === 'ai'))}>${esc(title)}</div>
         ${extraHtml}
         <div class="poster-meta">
           <span class="poster-dev">${esc(dev || (orig !== title ? orig : id))}</span>
@@ -200,7 +277,7 @@ export function listRowCard(vn, { rank = null } = {}) {
         <img data-src="${esc(imgUrl)}" data-fallback="${esc(fullUrl)}" data-title="${esc(title)}" data-id="${esc(id)}" alt="${esc(title)}" class="${blur ? 'adult-blurred' : ''}" loading="lazy" />
       </div>
       <div class="list-info">
-        <div class="list-title">${rank != null ? `<span class="rank-medal ${rank <= 3 ? 'r' + rank : ''}" style="margin-right:8px">#${rank}</span>` : ''}${esc(title)}</div>
+        <div class="list-title">${rank != null ? `<span class="rank-medal ${rank <= 3 ? 'r' + rank : ''}" style="margin-right:8px">#${rank}</span>` : ''}<span${aiTermAttr('title', title, Boolean(vn.title?.zhNative || vn.zhTitle || vn.title?.titleSource === 'catalog-zh' || vn.title?.titleSource === 'ai'))}>${esc(title)}</span></div>
         ${orig && orig !== title ? `<div class="list-orig">${esc(orig)}</div>` : ''}
         <div class="list-chips">
           ${vn.released ? `<span class="chip">${esc(vn.released)}</span>` : ''}
@@ -228,6 +305,7 @@ const cardMutatedHandlers = new WeakMap();
 /** 给容器内的海报/列表卡片统一绑定点击、新标签页打开、收藏、游玩操作。 */
 export function wireCardContainer(root, { onMutated = null } = {}) {
   hydrateImages(root);
+  hydrateAiTerms(root);
   cardMutatedHandlers.set(root, onMutated);
   if (root.dataset.cardWired) return;
   root.dataset.cardWired = '1';

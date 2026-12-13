@@ -474,7 +474,10 @@ export class AiTranslator {
     this.configFile = path.join(dataDir, 'ai-translate.json');
     this.termCacheFile = path.join(dataDir, 'cache', 'ai-terms-v1.json');
     this.termCache = new Map(); // 'domain\u0000text' -> zh
-    this.termInflight = new Map(); // key -> Promise<string|null>
+    this.termInflight = new Set(); // key 正在请求中
+    this.termPending = new Map(); // key -> { domain, text, priority }
+    this.termFailUntil = new Map(); // key -> timestamp 冷却截止
+    this.termWorkers = 0;
     this.termDirty = false;
     this.lastProxy = undefined;
     this.stats = { ok: 0, fail: 0, lastError: null, lastLatencyMs: null };
@@ -509,6 +512,8 @@ export class AiTranslator {
   clearCache() {
     const prev = this.termCache.size;
     this.termCache.clear();
+    this.termPending.clear();
+    this.termFailUntil.clear();
     this.termDirty = false;
     try { if (fs.existsSync(this.termCacheFile)) fs.unlinkSync(this.termCacheFile); } catch { /* ignore */ }
     return prev;
@@ -740,86 +745,144 @@ export class AiTranslator {
   }
 
   /**
-   * 全站短文本 / 标签 / 角色属性 / 标题 / 备注批量翻译（带永久磁盘缓存与并发去重）。
-   * 未开启外部 AI 或出错时静默降级返回已命中缓存/空映射，绝不阻塞或打崩页面。
+   * 同步零阻塞查缓存 + 后台入队（0ms 返回，绝不拖慢作品页或列表加载）。
+   * 已缓存的直接返回译文；未缓存的入后台队列并发翻译，前端可轮询 pollTerms() 原地无感替换。
    */
-  async translateTerms(texts, { domain = 'term', maxWaitMs = 15000 } = {}) {
-    const result = new Map();
-    if (!this.isFullTranslateEnabled()) return result;
+  lookupAndEnqueueTerms(texts, { domain = 'term', priority = false } = {}) {
+    const map = new Map();
+    const pending = [];
+    if (!this.isFullTranslateEnabled()) return { map, pending };
 
-    const unique = [];
+    const now = Date.now();
     const seen = new Set();
+    let enqueuedAny = false;
+
     for (const raw of texts || []) {
       if (typeof raw !== 'string') continue;
       const t = raw.trim();
       if (!t || t.length < 2 || t.length > 260 || seen.has(t) || isAlreadyChinese(t)) continue;
       seen.add(t);
-      unique.push(t);
-    }
-    if (!unique.length) return result;
-
-    const missing = [];
-    const waitList = [];
-    for (const t of unique) {
       const k = domain + '\u0000' + t;
       const hit = this.termCache.get(k);
       if (hit !== undefined) {
-        result.set(t, hit);
+        map.set(t, hit);
         continue;
       }
-      const flying = this.termInflight.get(k);
-      if (flying) {
-        waitList.push(flying.then((v) => { if (v) result.set(t, v); }).catch(() => {}));
-        continue;
+      const failUntil = this.termFailUntil.get(k) || 0;
+      if (now < failUntil) continue;
+
+      pending.push(t);
+      if (this.termInflight.has(k)) continue;
+      const prev = this.termPending.get(k);
+      if (!prev) {
+        this.termPending.set(k, { domain, text: t, priority: Boolean(priority) });
+        enqueuedAny = true;
+      } else if (priority && !prev.priority) {
+        prev.priority = true;
       }
-      missing.push(t);
     }
 
-    if (missing.length) {
-      const batches = [];
-      for (let i = 0; i < missing.length; i += TERM_BATCH_SIZE) {
-        batches.push(missing.slice(i, i + TERM_BATCH_SIZE));
-      }
-      const sysOverride = DOMAIN_PROMPTS[domain] || DOMAIN_PROMPTS.term;
+    if (enqueuedAny) this.#scheduleTermDrain();
+    return { map, pending };
+  }
 
-      for (const batch of batches) {
-        const batchPromise = this.translateBatch(batch, 'auto', {
-          singleLineUnits: true,
-          systemPromptOverride: sysOverride,
-        }).then((translated) => {
-          const map = new Map();
-          batch.forEach((orig, idx) => {
+  /** 前端轮询未缓存词条的翻译进度（纯内存同步查，0ms 响应）。 */
+  pollTerms(items = []) {
+    const resolved = Object.create(null);
+    let pending = 0;
+    if (!this.isFullTranslateEnabled()) return { resolved, pending: 0 };
+
+    const now = Date.now();
+    let reEnqueued = false;
+    for (const it of (Array.isArray(items) ? items : []).slice(0, 200)) {
+      const domain = typeof it?.domain === 'string' && it.domain ? it.domain : 'term';
+      const text = typeof it?.text === 'string' ? it.text.trim() : '';
+      if (!text || text.length < 2 || text.length > 260 || isAlreadyChinese(text)) continue;
+      const k = domain + '\u0000' + text;
+      const hit = this.termCache.get(k);
+      if (hit !== undefined) {
+        resolved[k] = hit;
+        continue;
+      }
+      const failUntil = this.termFailUntil.get(k) || 0;
+      if (now < failUntil) continue;
+      if (this.termInflight.has(k) || this.termPending.has(k)) {
+        pending++;
+      } else {
+        this.termPending.set(k, { domain, text, priority: true });
+        pending++;
+        reEnqueued = true;
+      }
+    }
+    if (reEnqueued) this.#scheduleTermDrain();
+    return { resolved, pending };
+  }
+
+  #scheduleTermDrain() {
+    while (this.termWorkers < 2 && this.termPending.size > 0) {
+      this.termWorkers++;
+      setImmediate(() => { void this.#runTermWorker(); });
+    }
+  }
+
+  async #runTermWorker() {
+    try {
+      while (this.termPending.size > 0 && this.isFullTranslateEnabled()) {
+        // 优先挑 priority=true 的条目，同 domain 打包成一批发给 AI
+        let firstEntry = null;
+        for (const entry of this.termPending.values()) {
+          if (entry.priority) { firstEntry = entry; break; }
+        }
+        if (!firstEntry) firstEntry = this.termPending.values().next().value;
+        if (!firstEntry) break;
+
+        const targetDomain = firstEntry.domain;
+        const batch = [];
+        for (const [k, entry] of this.termPending) {
+          if (entry.domain !== targetDomain) continue;
+          if (firstEntry.priority && !entry.priority && batch.length >= 12) break;
+          batch.push([k, entry]);
+          if (batch.length >= TERM_BATCH_SIZE) break;
+        }
+        if (!batch.length) break;
+
+        for (const [k] of batch) {
+          this.termPending.delete(k);
+          this.termInflight.add(k);
+        }
+
+        const texts = batch.map(([, e]) => e.text);
+        const sysOverride = DOMAIN_PROMPTS[targetDomain] || DOMAIN_PROMPTS.term;
+        try {
+          const translated = await this.translateBatch(texts, 'auto', {
+            singleLineUnits: true,
+            systemPromptOverride: sysOverride,
+          });
+          batch.forEach(([k, e], idx) => {
             const zh = String(translated[idx] || '').trim();
-            if (zh && zh !== orig) {
-              const k = domain + '\u0000' + orig;
+            if (zh && zh !== e.text) {
               this.termCache.set(k, zh);
               while (this.termCache.size > MAX_TERM_CACHE_ENTRIES) {
                 this.termCache.delete(this.termCache.keys().next().value);
               }
               this.termDirty = true;
-              map.set(orig, zh);
+            } else {
+              this.termFailUntil.set(k, Date.now() + 60_000);
             }
           });
-          return map;
-        }).catch(() => new Map());
-
-        batch.forEach((orig) => {
-          const k = domain + '\u0000' + orig;
-          const p = batchPromise.then((m) => m.get(orig) || null);
-          this.termInflight.set(k, p);
-          p.finally(() => this.termInflight.delete(k));
-          waitList.push(p.then((v) => { if (v) result.set(orig, v); }).catch(() => {}));
-        });
+        } catch {
+          const until = Date.now() + 30_000;
+          for (const [k] of batch) this.termFailUntil.set(k, until);
+        } finally {
+          for (const [k] of batch) this.termInflight.delete(k);
+        }
+      }
+    } finally {
+      this.termWorkers = Math.max(0, this.termWorkers - 1);
+      if (this.termPending.size > 0 && this.termWorkers < 2 && this.isFullTranslateEnabled()) {
+        this.#scheduleTermDrain();
       }
     }
-
-    if (waitList.length) {
-      await Promise.race([
-        Promise.all(waitList),
-        new Promise((resolve) => setTimeout(resolve, maxWaitMs)),
-      ]);
-    }
-    return result;
   }
 
   async #callDeepL(url, cfg, src, from) {
