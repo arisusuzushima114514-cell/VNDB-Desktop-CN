@@ -1,0 +1,129 @@
+name: Build & Release Windows Portable
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布版本号（如 v1.0.0）'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release-win-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 (x64)
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          architecture: 'x64'
+
+      - name: Run syntax checks and smoke tests
+        shell: pwsh
+        run: |
+          $js = Get-ChildItem service-v5, tests -Recurse -Include *.js,*.mjs,*.cjs | Select-Object -ExpandProperty FullName
+          foreach ($f in $js) {
+            node --check $f
+            if ($LASTEXITCODE -ne 0) { throw "Syntax check failed: $f" }
+          }
+          node tests/smoke.mjs
+          if ($LASTEXITCODE -ne 0) { throw "Smoke tests failed" }
+
+      - name: Download official Microsoft.Web.WebView2 NuGet package
+        shell: pwsh
+        run: |
+          $idx = Invoke-RestMethod -Uri 'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/index.json'
+          $ver = ($idx.versions | Where-Object { $_ -match '^\d+(\.\d+){2,3}$' } | Select-Object -Last 1)
+          if (-not $ver) { throw "Failed to resolve stable Microsoft.Web.WebView2 version" }
+          Write-Host "Using Microsoft.Web.WebView2 version: $ver"
+          $nupkg = Join-Path $env:RUNNER_TEMP "webview2.zip"
+          $outDir = Join-Path $env:RUNNER_TEMP "webview2"
+          Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$ver/microsoft.web.webview2.$ver.nupkg" -OutFile $nupkg
+          Expand-Archive -Path $nupkg -DestinationPath $outDir -Force
+          Copy-Item "$outDir\lib\net462\Microsoft.Web.WebView2.Core.dll" . -Force
+          Copy-Item "$outDir\lib\net462\Microsoft.Web.WebView2.Wpf.dll" . -Force
+          Copy-Item "$outDir\runtimes\win-x64\native\WebView2Loader.dll" . -Force
+
+      - name: Build VNDB-WPF.exe and assemble portable package
+        id: pack
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "${{ inputs.tag }}" }
+          if (-not $tag) { $tag = 'v1.0.0' }
+          Write-Output "tag=$tag" >> $env:GITHUB_OUTPUT
+
+          .\build.ps1
+
+          $pkgName = "VNDB-Desktop-CN-$tag-win-x64"
+          $stageRoot = Join-Path $env:RUNNER_TEMP "release-stage"
+          $pkgDir = Join-Path $stageRoot $pkgName
+          if (Test-Path $stageRoot) { Remove-Item $stageRoot -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+
+          # Copy runnable desktop executable, icon, WebView2 DLLs, docs & shortcut helper
+          Copy-Item 'VNDB-WPF.exe', 'vndb-app-icon.ico', 'Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.Wpf.dll', 'WebView2Loader.dll', '创建桌面快捷方式.cmd', 'README.md', 'LICENSE' $pkgDir -Force
+
+          # Copy service-v5 including bundled portable node.exe (zero private user data)
+          Copy-Item 'service-v5' "$pkgDir\service-v5" -Recurse -Force
+          $nodeExe = (Get-Command node).Source
+          Copy-Item $nodeExe "$pkgDir\service-v5\node.exe" -Force
+
+          $distDir = Join-Path $env:RUNNER_TEMP "release-dist"
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+          $zipPath = Join-Path $distDir "$pkgName.zip"
+          Compress-Archive -Path $pkgDir -DestinationPath $zipPath -CompressionLevel Optimal
+
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sumPath = Join-Path $distDir "SHA256SUMS.txt"
+          Set-Content -Path $sumPath -Value "$hash  $pkgName.zip" -Encoding utf8
+
+          Write-Output "zip=$zipPath" >> $env:GITHUB_OUTPUT
+          Write-Output "sums=$sumPath" >> $env:GITHUB_OUTPUT
+          Write-Output "zip_name=$pkgName.zip" >> $env:GITHUB_OUTPUT
+          Get-Item $zipPath, $sumPath | Select-Object Name, Length
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.pack.outputs.tag }}"
+          $zip = "${{ steps.pack.outputs.zip }}"
+          $sums = "${{ steps.pack.outputs.sums }}"
+          $zipName = "${{ steps.pack.outputs.zip_name }}"
+
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          @"
+## VNDB 视觉小说典藏馆 $tag（Windows x64 开箱即用版）
+
+### 下载与使用
+1. 下载下方附件 **$zipName** 并解压到任意可写目录（不要在压缩包内直接双击）。
+2. 双击目录里的 **VNDB-WPF.exe** 即可启动（已内置 Node.js 与 61,000+ 本地离线目录，无需另装 Node 或配置环境）。
+3. 如需桌面图标，可双击目录里的 **创建桌面快捷方式.cmd** 一键生成。
+
+> 首次启动若 Windows 弹出「Windows 已保护你的电脑」（未商业签名自编译程序正常现象），点 **更多信息 → 仍要运行** 放行一次即可。
+
+### 核心功能
+- 浏览器式顶部多标签页（支持 Ctrl+T / Ctrl+W / Ctrl+Tab，跨标签实时同步游玩评分与收藏）
+- 深色沉浸 / 清爽浅色双主题 + 原生 Windows 托盘后台常驻
+- 高可靠本地图片代理与持久缓存（自动适配系统代理 / Clash / 直连切换）
+- 61,000+ 离线目录毫秒检索 + VNDB 实时全库筛选，评分与票数直出
+- 个人游玩档案（评分/路线/笔记/JSON & CSV 导出导入）、收藏夹（导入导出）与本地 MMR 口味推荐引擎
+"@ | Set-Content -Path $notesFile -Encoding utf8
+
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zip $sums --clobber
+            gh release edit $tag --notes-file $notesFile
+          } else {
+            gh release create $tag $zip $sums --title "VNDB 视觉小说典藏馆 $tag" --notes-file $notesFile
+          }

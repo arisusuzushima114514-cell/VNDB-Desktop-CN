@@ -59,7 +59,15 @@ flowchart LR
 
 ## 快速开始
 
-### 方式一：本地浏览器模式（零编译，跨平台）
+### 方式一：直接下载开箱即用包（推荐，无需配置环境）
+
+1. 前往本仓库右侧的 **[Releases 发布页](https://github.com/arisusuzushima114514-cell/VNDB-Desktop-CN/releases)**，下载最新版本的 `VNDB-Desktop-CN-v*-win-x64.zip`。
+2. 解压到任意可写目录（如 `D:\VNDB-Desktop-CN`），双击 **`VNDB-WPF.exe`** 即可直接使用（已内置 Node.js 与 61,000+ 本地离线目录）。
+3. 如需桌面图标，双击目录内的 **`创建桌面快捷方式.cmd`** 即可一键生成。
+
+> 每次推送 `v*` 版本标签（如 `v1.0.0`）或在 GitHub Actions 手动运行 `Build & Release Windows Portable`，都会自动完成测试、编译与打包并发布到 Releases。
+
+### 方式二：源码本地浏览器模式（零编译，跨平台）
 
 确保已安装 **Node.js 20+**，在项目根目录执行：
 
@@ -70,7 +78,7 @@ node service-v5/server.js
 
 浏览器打开 `http://127.0.0.1:8787/` 即可使用（个人数据自动保存在同级目录，无需任何 `npm install`）。
 
-### 方式二：编译 Windows 原生桌面端（WPF + WebView2）
+### 方式三：从源码自行编译 Windows 桌面端（WPF + WebView2）
 
 需要 Windows 10/11 x64（系统自带 .NET Framework 4.8 与 Edge WebView2 Runtime）：
 
