@@ -2,7 +2,7 @@
  * 个人典藏与资料库视图：游玩档案、收藏夹、个性化推荐、标签/制作方/角色/发售/属性、整套备份迁移、偏好设置。
  */
 
-import { api, state, desktopHost, hydrateImages, refreshPersonalMaps, saveSettings, applyTheme } from './api.js';
+import { api, state, desktopHost, hydrateImages, refreshPersonalMaps, saveSettings, applyTheme, checkAppUpdate, performAppUpdate } from './api.js';
 import {
   esc, fmtRating, ratingTier, vnTitle, posterCard, listRowCard, wireCardContainer,
   renderVndbText, toast, openPlayedModal, openQuickAddPlayedModal, openFavoriteNoteModal, openLightbox,
@@ -240,6 +240,7 @@ export async function renderPlayed(app, { keepState = false } = {}) {
       toast(`导入完成：新增 ${res.added} 条，更新 ${res.changed} 条`, 'ok');
       renderPlayed(app, { keepState: true });
     } catch (err) { toast('导入失败：' + err.message, 'err'); }
+    finally { e.target.value = ''; }
   });
 
   listEl.addEventListener('click', (e) => {
@@ -969,6 +970,7 @@ export async function renderTransfer(app) {
       const preview = await api.post('/api/played/transfer/preview', { archive });
       showPreview(archive, preview, f.name);
     } catch (err) { toast('预检失败：' + err.message, 'err'); }
+    finally { e.target.value = ''; }
   });
 
   app.querySelector('#tfDir')?.addEventListener('change', async (e) => {
@@ -1015,10 +1017,13 @@ export async function renderTransfer(app) {
    ========================================================================== */
 export async function renderSettings(app) {
   desktopHost.setTitle('偏好设置', app);
-  const [health, catStatus] = await Promise.all([
+  const [health, catStatus, appVer] = await Promise.all([
     api.get('/api/health').catch(() => ({})),
     api.get('/api/catalog/status').catch(() => null),
+    api.get('/api/app/version').catch(() => state.appVersion),
   ]);
+  if (appVer) state.appVersion = appVer;
+  const upd = state.appUpdate || appVer?.lastCheck || null;
   const s = state.settings;
   const sourceLabel = (src) => {
     if (src === 'user-updated') return '云端热更新快照';
@@ -1028,6 +1033,10 @@ export async function renderSettings(app) {
   };
   const fmtBytes = (n) => (typeof n === 'number' && n > 0 ? `${(n / 1048576).toFixed(1)} MB` : '—');
   const fmtDate = (iso) => (iso ? String(iso).replace('T', ' ').slice(0, 16) : '—');
+  const appVerNum = appVer?.appVersion || '1.0.0';
+  const shellVerNum = appVer?.shellVersion || '1.0.0';
+  const hasAppUpd = Boolean(upd?.hasUpdate && upd?.remote?.appVersion);
+  const bundleKb = upd?.remote?.bundleBytes ? `${Math.max(1, Math.round(upd.remote.bundleBytes / 1024))} KB` : '';
 
   app.innerHTML = `
     <div class="container" style="max-width:920px">
@@ -1080,6 +1089,47 @@ export async function renderSettings(app) {
       <div class="panel">
         <div class="panel-head">
           <div>
+            <h3 class="panel-title">应用版本与自动更新推送</h3>
+            <div style="font-size:12.5px;color:var(--text-3);margin-top:2px">启动自动检测 GitHub Releases 新版本；日常代码更新走轻量热更新（不动桌面外壳，100% 保留个人档案）</div>
+          </div>
+          <span class="chip ${hasAppUpd ? 'emerald' : 'active'}">${hasAppUpd ? `可升级至 v${esc(upd.remote.appVersion)}` : `v${esc(appVerNum)}`}</span>
+        </div>
+        <div class="kv-list" style="margin-bottom:14px">
+          <div class="kv-item">
+            <span class="kv-k">当前应用版本</span>
+            <span class="kv-v"><strong>v${esc(appVerNum)}</strong> · 桌面外壳 v${esc(shellVerNum)} · 构建于 ${esc(fmtDate(appVer?.builtAt))}</span>
+          </div>
+          <div class="kv-item">
+            <span class="kv-k">远端版本状态</span>
+            <span class="kv-v" id="appUpdStateText">
+              ${hasAppUpd
+                ? `<strong style="color:var(--emerald)">发现新版本 v${esc(upd.remote.appVersion)}</strong>（${upd.canInPlaceUpdate ? `增量热更新约 ${bundleKb}` : '包含桌面壳升级，需下载便携包'}）`
+                : upd?.remote?.appVersion
+                  ? `已是最新版本（远端 v${esc(upd.remote.appVersion)}，检查于 ${esc(fmtDate(upd.checkedAt))}）`
+                  : '尚未检查，点击下方按钮立即检查'}
+            </span>
+          </div>
+        </div>
+        ${hasAppUpd && (upd.remote.notes || []).length ? `
+          <div style="padding:10px 14px;border-radius:10px;background:var(--surface-2);margin-bottom:14px">
+            <div style="font-size:12.5px;font-weight:700">v${esc(upd.remote.appVersion)} 更新要点：</div>
+            <ul class="update-notes-list">${upd.remote.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>
+          </div>` : ''}
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+          <button type="button" class="btn" id="btnAppCheck">检查应用更新</button>
+          ${hasAppUpd && upd.canInPlaceUpdate
+            ? `<button type="button" class="btn btn-primary" id="btnAppUpdate">立即热更新至 v${esc(upd.remote.appVersion)}</button>`
+            : hasAppUpd
+              ? `<button type="button" class="btn btn-primary" id="btnAppOpenRel">前往下载 v${esc(upd.remote.appVersion)} ↗</button>`
+              : ''}
+          <button type="button" class="btn" id="btnAppReleases">查看所有发行版 ↗</button>
+          <span id="appUpdateMsg" style="font-size:12.5px;color:var(--text-2)"></span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
             <h3 class="panel-title">离线作品目录快照</h3>
             <div style="font-size:12.5px;color:var(--text-3);margin-top:2px">GitHub Actions 每月自动从 VNDB 官方数据库生成最新快照，应用内可随时一键热更新（无需重启）</div>
           </div>
@@ -1096,9 +1146,9 @@ export async function renderSettings(app) {
           </div>
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
-          <button type="button" class="btn" id="btnCatCheck">检查目录更新</button>
-          <button type="button" class="btn btn-primary" id="btnCatUpdate">下载并热更新快照</button>
-          <span id="catUpdateMsg" style="font-size:12.5px;color:var(--text-2)"></span>
+          <button type="button" class="btn" id="btnCatCheck" ${catStatus?.updating ? 'disabled' : ''}>检查目录更新</button>
+          <button type="button" class="btn btn-primary" id="btnCatUpdate" ${catStatus?.updating ? 'disabled' : ''}>${catStatus?.updating ? '更新进行中…' : '下载并热更新快照'}</button>
+          <span id="catUpdateMsg" style="font-size:12.5px;color:var(--text-2)">${catStatus?.updating && catStatus?.progress ? esc(catStatus.progress) : ''}</span>
         </div>
       </div>
 
@@ -1120,6 +1170,58 @@ export async function renderSettings(app) {
         </div>
       </div>
     </div>`;
+
+  const appMsg = app.querySelector('#appUpdateMsg');
+  app.querySelector('#btnAppReleases')?.addEventListener('click', () => {
+    desktopHost.openExternal(appVer?.releasesPageUrl || 'https://github.com/arisusuzushima114514-cell/VNDB-Desktop-CN/releases');
+  });
+  app.querySelector('#btnAppOpenRel')?.addEventListener('click', () => {
+    desktopHost.openExternal(upd?.remote?.releaseUrl || appVer?.releasesPageUrl);
+  });
+  app.querySelector('#btnAppCheck')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    appMsg.textContent = '正在连接 GitHub Releases 检查最新版本…';
+    appMsg.style.color = 'var(--text-2)';
+    try {
+      const r = await checkAppUpdate({ force: true });
+      if (r.hasUpdate) {
+        toast(`发现新版本 v${r.remote.appVersion}`, 'ok');
+      } else {
+        toast(`当前 v${r.current.appVersion} 已是最新版本`, 'info');
+      }
+      renderSettings(app);
+    } catch (err) {
+      appMsg.textContent = '检查失败：' + err.message;
+      appMsg.style.color = 'var(--rose)';
+      toast('检查应用更新失败：' + err.message, 'err');
+      btn.disabled = false;
+    }
+  });
+  app.querySelector('#btnAppUpdate')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    appMsg.style.color = 'var(--text-2)';
+    try {
+      const res = await performAppUpdate({
+        onStatus(msg) { appMsg.textContent = msg; },
+      });
+      if (res.requiresShellUpdate) {
+        appMsg.textContent = res.message;
+        appMsg.style.color = 'var(--amber)';
+        desktopHost.openExternal(res.releaseUrl);
+        btn.disabled = false;
+      } else if (res.updated && !res.restarting) {
+        toast(`已更新至 v${res.toVersion}，请重启本地服务以生效后端变更`, 'ok', 5000);
+        setTimeout(() => location.reload(), 1000);
+      }
+    } catch (err) {
+      appMsg.textContent = '更新失败：' + err.message;
+      appMsg.style.color = 'var(--rose)';
+      toast('应用热更新失败：' + err.message, 'err', 4500);
+      btn.disabled = false;
+    }
+  });
 
   const catMsg = app.querySelector('#catUpdateMsg');
   const btnCheck = app.querySelector('#btnCatCheck');

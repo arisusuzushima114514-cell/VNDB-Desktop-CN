@@ -89,8 +89,14 @@ jobs:
         shell: pwsh
         run: |
           $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "${{ inputs.tag }}" }
-          if (-not $tag) { $tag = 'v1.0.0' }
+          if (-not $tag) { $tag = 'v1.2.0' }
           Write-Output "tag=$tag" >> $env:GITHUB_OUTPUT
+
+          # Build lightweight in-app hot-update bundle & manifest (also updates service-v5/version.json to $tag)
+          $distDir = Join-Path $env:RUNNER_TEMP "release-dist"
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+          node tools/build-app-update-bundle.mjs $tag $distDir $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw "Failed to build app update bundle" }
 
           .\build.ps1
 
@@ -109,8 +115,6 @@ jobs:
           $nodeExe = (Get-Command node).Source
           Copy-Item $nodeExe "$pkgDir\service-v5\node.exe" -Force
 
-          $distDir = Join-Path $env:RUNNER_TEMP "release-dist"
-          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
           $zipPath = Join-Path $distDir "$pkgName.zip"
           Compress-Archive -Path $pkgDir -DestinationPath $zipPath -CompressionLevel Optimal
 
@@ -120,8 +124,10 @@ jobs:
 
           Write-Output "zip=$zipPath" >> $env:GITHUB_OUTPUT
           Write-Output "sums=$sumPath" >> $env:GITHUB_OUTPUT
+          Write-Output "manifest=$(Join-Path $distDir 'app-manifest.json')" >> $env:GITHUB_OUTPUT
+          Write-Output "bundle=$(Join-Path $distDir 'app-update-bundle.json.gz')" >> $env:GITHUB_OUTPUT
           Write-Output "zip_name=$pkgName.zip" >> $env:GITHUB_OUTPUT
-          Get-Item $zipPath, $sumPath | Select-Object Name, Length
+          Get-Item $zipPath, $sumPath, (Join-Path $distDir 'app-manifest.json'), (Join-Path $distDir 'app-update-bundle.json.gz') | Select-Object Name, Length
 
       - name: Publish GitHub Release
         shell: pwsh
@@ -131,6 +137,8 @@ jobs:
           $tag = "${{ steps.pack.outputs.tag }}"
           $zip = "${{ steps.pack.outputs.zip }}"
           $sums = "${{ steps.pack.outputs.sums }}"
+          $manifest = "${{ steps.pack.outputs.manifest }}"
+          $bundle = "${{ steps.pack.outputs.bundle }}"
           $zipName = "${{ steps.pack.outputs.zip_name }}"
 
           $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
@@ -139,25 +147,27 @@ jobs:
             "",
             "### 下载与使用",
             "1. 下载下方附件 **$zipName** 并解压到任意可写目录（不要在压缩包内直接双击）。",
-            "2. 双击目录里的 **VNDB-WPF.exe** 即可启动（已内置 Node.js 与 61,000+ 本地离线目录，无需另装 Node 或配置环境）。",
+            "2. 双击目录里的 **VNDB-WPF.exe** 即可启动（已内置 Node.js 与 63,000+ 最新本地离线目录，无需另装 Node 或配置环境）。",
             "3. 如需桌面图标，可双击目录里的 **创建桌面快捷方式.cmd** 一键生成。",
+            "4. **已安装旧版用户**：后续版本更新启动时会在界面顶部自动推送提醒，点击「立即热更新」即可免重启升级（仅下载 ~150 KB 增量包，不动桌面外壳、100% 保留个人档案）。",
             "",
             "> 首次启动若 Windows 弹出「Windows 已保护你的电脑」（未商业签名自编译程序正常现象），点 **更多信息 -> 仍要运行** 放行一次即可。",
             "",
             "### 核心功能",
-            "- 浏览器式顶部多标签页（支持 Ctrl+T / Ctrl+W / Ctrl+Tab，跨标签实时同步游玩评分与收藏）",
+            "- 浏览器式顶部多标签页（支持 Ctrl+T / Ctrl+W / Ctrl+Tab，跨标签实时同步游玩评分、收藏与推荐）",
             "- 深色沉浸 / 清爽浅色双主题 + 原生 Windows 托盘后台常驻",
             "- 高可靠本地图片代理与持久缓存（自动适配系统代理 / Clash / 直连切换）",
-            "- 61,000+ 离线目录毫秒检索 + VNDB 实时全库筛选，评分与票数直出",
-            "- 离线目录每月自动从 VNDB 官方 Dump 更新发布至 `catalog-latest`，应用内一键校验并热更新（无需重启）",
+            "- 63,000+ 离线目录毫秒检索 + VNDB 实时全库筛选，评分与票数直出",
+            "- 离线目录每月自动从 VNDB 官方 Dump 更新发布至 `catalog-latest`，应用内一键校验并热更新",
+            "- 应用版本启动自动检测推送 + 增量免重启一键热更新",
             "- 个人游玩档案（评分/路线/笔记/JSON & CSV 导出导入）、收藏夹（导入导出）与本地 MMR 口味推荐引擎"
           ) -join "`n"
           Set-Content -Path $notesFile -Value $notes -Encoding utf8
 
           gh release view $tag 2>$null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $zip $sums --clobber
+            gh release upload $tag $zip $sums $manifest $bundle --clobber
             gh release edit $tag --notes-file $notesFile
           } else {
-            gh release create $tag $zip $sums --title "VNDB 视觉小说典藏馆 $tag" --notes-file $notesFile
+            gh release create $tag $zip $sums $manifest $bundle --title "VNDB 视觉小说典藏馆 $tag" --notes-file $notesFile
           }

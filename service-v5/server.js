@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 import { FIELDS } from './src/vndb.js';
 import { ArchiveTransfer, readTransferBody } from './src/archive-transfer.mjs';
+import { AppUpdater } from './src/app-updater.mjs';
 import { CatalogUpdater } from './src/catalog-updater.mjs';
 import { MediaProxy } from './src/media-proxy.mjs';
 import { NativeKana } from './src/reading-kana.mjs';
@@ -137,6 +138,10 @@ async function favoritesSnapshot(vn) {
 }
 const DESKTOP_MODE = process.argv.includes('--desktop');
 const DESKTOP_LAUNCH_NONCE = DESKTOP_MODE ? process.env.VNDB_DESKTOP_LAUNCH_NONCE : '';
+const appUpdater = new AppUpdater({
+  serviceRoot: ROOT,
+  canHotRestart: DESKTOP_MODE && typeof process.send === 'function',
+});
 const PORT = Number(process.env.PORT ?? 8787);
 if (DESKTOP_MODE && (!DESKTOP_LAUNCH_NONCE || !/^[a-f0-9]{64}$/i.test(DESKTOP_LAUNCH_NONCE))) {
   console.error('[启动失败] 桌面启动握手凭据无效'); process.exit(1);
@@ -479,6 +484,7 @@ function normalizeSort(sort, hasQuery) {
 // 注意：这是**服务端**强制，前端隐藏不构成保护。
 const PUBLIC_API = new Set([
   'GET /api/health',
+  'GET /api/app/version',
   'GET /api/catalog/status',
   'GET /api/home',
   'GET /api/browse',
@@ -743,7 +749,7 @@ const routes = {
       if (Array.isArray(raw?.items)) topItems = raw.items;
     } catch { /* fallback below */ }
     if (!topItems.length) topItems = browseRows(catalog(), { sort: 'rating', results: 12 }).items;
-    const recentLocal = browseRows(catalog(), { sort: 'released', results: 12 }).items;
+    const recentLocal = browseRows(catalog(), { sort: 'released', releasedMax: 'today', results: 12 }).items;
     const popularLocal = browseRows(catalog(), { sort: 'votecount', results: 12 }).items;
     let playedCount = 0;
     let favoritesCount = 0;
@@ -764,7 +770,14 @@ const routes = {
   'GET /api/desktop/settings': async () => loadDesktopSettings(),
   'POST /api/desktop/settings': async (ctx) => saveDesktopSettings(ctx.body || {}),
   'GET /api/browse': async ctx => browseRows(catalog(), ctx.query),
-  'GET /api/health': async () => ({ ok: true, app: 'vndb-cn', desktopMode: DESKTOP_MODE, features: ['favorites', 'media-proxy', 'desktop-settings', 'catalog-updater'], catalog: catalogUpdater.status({ vnCount: catalog().length }), translator: { ...transport.health(), ...reading.health() }, vndb: vndb.health(), media: mediaProxy.health() }),
+  'GET /api/health': async () => ({ ok: true, app: 'vndb-cn', desktopMode: DESKTOP_MODE, version: appUpdater.readLocalVersion(), features: ['favorites', 'media-proxy', 'desktop-settings', 'catalog-updater', 'app-updater'], catalog: catalogUpdater.status({ vnCount: catalog().length }), translator: { ...transport.health(), ...reading.health() }, vndb: vndb.health(), media: mediaProxy.health() }),
+  'GET /api/app/version': async () => appUpdater.status(),
+  'GET /api/app/check': async (ctx) => appUpdater.check({ force: ctx.query?.force === '1' || ctx.query?.force === 'true' }),
+  'POST /api/app/update': async () => appUpdater.applyUpdate({
+    onRestart: DESKTOP_MODE && typeof process.send === 'function'
+      ? () => process.send({ type: 'VNDB_DESKTOP_RESTART' })
+      : null,
+  }),
   'GET /api/catalog/status': async () => catalogUpdater.status({ vnCount: catalog().length }),
   'GET /api/catalog/check': async () => catalogUpdater.check({ vnCount: catalog().length }),
   'POST /api/catalog/update': async () => {
@@ -1207,28 +1220,29 @@ const routes = {
       .map((t) => ({ lang: t.lang, title: t.title, official: !!t.official }));
     const score = clean.score ?? null;
 
+    catalogIndex ||= new Map(catalog().map((r) => [r.id, r]));
+    const catRow = catalogIndex.get(vn);
+    const inCatalog = !!catRow;
+
     const rec = {
       vn,
       title: raw.title,
-      zhTitle: zh[0]?.title || null,
+      zhTitle: zh[0]?.title || catRow?.zh?.[0] || null,
       zhTitles: zh,
       inputs: [(b.input || b.title || raw.title).toString().trim()],
       routes: clean.routes || [],
       comments: clean.comments || [],
       rank: null,
-      released: raw.released || null,
+      released: raw.released || catRow?.rel || null,
       rating: raw.rating ?? null,
       votecount: raw.votecount ?? null,
-      image: raw.image?.url || null,
+      image: raw.image?.url || catRow?.img || null,
       align: { confidence: b.confidence || 'manual', sim: b.similarity ?? 1, how: 'web', query: '(网页录入)', rank: 0 },
       score,
       scoreAll: score == null ? [] : [score],
       date: clean.date ?? null,
       source: 'manual',
     };
-
-    catalogIndex ||= new Map(catalog().map((r) => [r.id, r]));
-    const inCatalog = catalogIndex.has(vn);
 
     const { doc, record, created } = upsertPlayed(playedFile(), rec);
     reco = null; // 下次 /api/recommend 重新装配画像

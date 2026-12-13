@@ -15,6 +15,8 @@ export const state = {
   favMap: new Map(),    // vnId -> record
   personalVersion: 0,
   enums: null,
+  appVersion: null,
+  appUpdate: null,
   listeners: new Set(),
 };
 
@@ -157,11 +159,12 @@ export async function saveSettings(patch) {
 }
 
 export async function bootstrapState() {
-  const [settingsRes, playedRes, favRes, enumsRes] = await Promise.allSettled([
+  const [settingsRes, playedRes, favRes, enumsRes, verRes] = await Promise.allSettled([
     api.get('/api/desktop/settings'),
     api.get('/api/played'),
     api.get('/api/favorites'),
     api.get('/api/enums'),
+    api.get('/api/app/version'),
   ]);
   if (settingsRes.status === 'fulfilled' && settingsRes.value) {
     Object.assign(state.settings, settingsRes.value);
@@ -177,8 +180,45 @@ export async function bootstrapState() {
   if (enumsRes.status === 'fulfilled' && enumsRes.value) {
     state.enums = enumsRes.value;
   }
+  if (verRes.status === 'fulfilled' && verRes.value) {
+    state.appVersion = verRes.value;
+    if (verRes.value.lastCheck) state.appUpdate = verRes.value.lastCheck;
+  }
   state.desktopMode = desktopHost.available;
   emitState();
+}
+
+export async function checkAppUpdate({ force = false } = {}) {
+  const res = await api.get('/api/app/check' + (force ? '?force=1' : ''));
+  state.appUpdate = res;
+  emitState();
+  return res;
+}
+
+export async function performAppUpdate({ onStatus = null } = {}) {
+  onStatus?.('正在下载并校验更新包（SHA-256 安全检查）…');
+  const res = await api.post('/api/app/update', {});
+  if (res.requiresShellUpdate) {
+    return res;
+  }
+  if (res.updated && res.restarting) {
+    onStatus?.(`更新已写入 v${res.toVersion}，正在热重启本机服务并刷新界面…`);
+    const targetVer = res.toVersion;
+    const deadline = Date.now() + 18000;
+    await new Promise((r) => setTimeout(r, 600));
+    while (Date.now() < deadline) {
+      try {
+        const v = await api.get('/api/app/version');
+        if (v && (!targetVer || v.appVersion === targetVer)) {
+          location.reload();
+          return res;
+        }
+      } catch { /* 服务重启瞬间连接短暂断开属正常现象 */ }
+      await new Promise((r) => setTimeout(r, 450));
+    }
+    location.reload();
+  }
+  return res;
 }
 
 export async function refreshPersonalMaps() {

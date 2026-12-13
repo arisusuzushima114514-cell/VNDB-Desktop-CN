@@ -2,7 +2,7 @@
  * 前端主入口：浏览器式多标签页管理器、SPA 路由分发、全局快捷键、侧边栏/顶栏联动。
  */
 
-import { state, bootstrapState, onStateChange, desktopHost, registerTabController, saveSettings, applyTheme } from './api.js';
+import { state, bootstrapState, onStateChange, desktopHost, registerTabController, saveSettings, applyTheme, checkAppUpdate, performAppUpdate } from './api.js';
 import { esc, initLightbox, toast, closeModal } from './ui.js';
 import { clearPageTimers, renderHome, renderRank, renderDiscover, renderVnDetail, renderSearch } from './pages-core.js';
 import {
@@ -98,6 +98,7 @@ function renderTabBar() {
 async function renderIntoTab(tab, { keepState = false } = {}) {
   clearPageTimers(tab.pane);
   const seq = ++tab.renderSeq;
+  tab.pane.dataset.renderSeq = String(seq);
   const { pathname, query } = parseHash(tab.hash);
   const meta = routeMeta(tab.hash);
   tab.icon = meta.icon;
@@ -152,9 +153,9 @@ function switchTab(id) {
   updateActiveNav(target.hash);
   renderTabBar();
   syncWindowTitle(target);
-  // 跨标签实时同步：如果在别的标签页改过评分或收藏，切回游玩档案/收藏夹时自动原位静默刷新
+  // 跨标签实时同步：如果在别的标签页改过评分或收藏，切回游玩档案/收藏夹/推荐页时自动原位静默刷新
   const p = parseHash(target.hash).pathname;
-  if ((p === '/played' || p === '/favorites') && target.personalVersion !== state.personalVersion) {
+  if ((p === '/played' || p === '/favorites' || p === '/recommend') && target.personalVersion !== state.personalVersion) {
     void renderIntoTab(target, { keepState: true });
   }
 }
@@ -284,6 +285,77 @@ function syncChrome() {
   }
   const trayBtn = document.getElementById('btnHideToTray');
   if (trayBtn) trayBtn.hidden = !desktopHost.available;
+  syncUpdateBanner();
+}
+
+function syncUpdateBanner() {
+  const upd = state.appUpdate;
+  const badge = document.getElementById('navUpdateBadge');
+  const banner = document.getElementById('appUpdateBanner');
+  const hasUpdate = Boolean(upd?.hasUpdate && upd?.remote?.appVersion);
+  if (badge) badge.hidden = !hasUpdate;
+  if (!banner) return;
+
+  if (!hasUpdate) {
+    banner.hidden = true;
+    banner.innerHTML = '';
+    return;
+  }
+  const remoteVer = upd.remote.appVersion;
+  let dismissed = false;
+  try { dismissed = sessionStorage.getItem('vndb-dismiss-update') === remoteVer; } catch { /* ignore */ }
+  if (dismissed) {
+    banner.hidden = true;
+    return;
+  }
+
+  const curVer = upd.current?.appVersion || state.appVersion?.appVersion || '';
+  const summary = upd.remote.notes?.[0] || '包含功能优化与问题修复';
+  const sizeKb = upd.remote.bundleBytes ? `${Math.max(1, Math.round(upd.remote.bundleBytes / 1024))} KB` : '';
+  banner.hidden = false;
+  banner.innerHTML = `
+    <div class="update-banner-main">
+      <span class="chip emerald" style="flex-shrink:0">发现新版本 v${esc(remoteVer)}</span>
+      <span class="update-banner-text" title="${esc(summary)}">当前 v${esc(curVer)} · ${esc(summary)}</span>
+    </div>
+    <div class="update-banner-actions">
+      ${upd.canInPlaceUpdate
+        ? `<button type="button" class="btn btn-sm btn-primary" id="bannerDoUpdate">立即热更新${sizeKb ? ` (${sizeKb})` : ''}</button>`
+        : `<button type="button" class="btn btn-sm btn-primary" id="bannerOpenRelease">前往下载新版 ↗</button>`}
+      <button type="button" class="btn btn-sm" id="bannerUpdateDetail">详情</button>
+      <button type="button" class="icon-btn" id="bannerDismiss" title="本次会话暂不提醒" style="width:26px;height:26px">✕</button>
+    </div>`;
+
+  banner.querySelector('#bannerUpdateDetail')?.addEventListener('click', () => navigate('#/settings'));
+  banner.querySelector('#bannerOpenRelease')?.addEventListener('click', () => {
+    desktopHost.openExternal(upd.remote.releaseUrl);
+  });
+  banner.querySelector('#bannerDismiss')?.addEventListener('click', () => {
+    try { sessionStorage.setItem('vndb-dismiss-update', remoteVer); } catch { /* ignore */ }
+    banner.hidden = true;
+  });
+  banner.querySelector('#bannerDoUpdate')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await performAppUpdate({
+        onStatus(msg) { btn.textContent = msg.slice(0, 18); },
+      });
+      if (res.requiresShellUpdate) {
+        toast(res.message, 'info', 5000);
+        desktopHost.openExternal(res.releaseUrl);
+        btn.disabled = false;
+        btn.textContent = '前往下载新版 ↗';
+      } else if (res.updated && !res.restarting) {
+        toast(`已更新至 v${res.toVersion}，即将刷新页面`, 'ok', 4000);
+        setTimeout(() => location.reload(), 900);
+      }
+    } catch (err) {
+      toast('热更新失败：' + err.message, 'err', 4500);
+      btn.disabled = false;
+      btn.textContent = '重试更新';
+    }
+  });
 }
 
 /* ------------------------------------------------------------------ 全局交互绑定 */
@@ -455,4 +527,6 @@ function initChrome() {
   syncChrome();
   appRoot.innerHTML = '';
   openTab(location.hash || '#/');
+  // 启动 1.8 秒后在后台静默检查一次应用新版本，有新版本自动推送提醒，不阻塞首屏
+  setTimeout(() => { checkAppUpdate({ force: false }).catch(() => {}); }, 1800);
 })();

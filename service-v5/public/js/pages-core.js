@@ -25,10 +25,12 @@ export function clearPageTimers(pane) {
    1. 首页精选 (#/)
    ========================================================================== */
 export async function renderHome(app) {
+  const mySeq = app.dataset.renderSeq;
   desktopHost.setTitle('首页', app);
   app.innerHTML = `<div class="page-loader"><div class="spinner"></div><span>正在载入精选…</span></div>`;
 
   const home = await api.get('/api/home');
+  if (app.dataset.renderSeq !== mySeq) return;
   const featured = (home.top || []).slice(0, 6);
   let heroIdx = 0;
 
@@ -182,13 +184,14 @@ export async function renderHome(app) {
 const RANK_TABS = [
   { id: 'rating', label: '综合高分', params: { sort: 'rating', reverse: 'true' } },
   { id: 'popular', label: '人气必玩', params: { sort: 'votecount', reverse: 'true' } },
-  { id: 'recent', label: '近期发售', params: { sort: 'released', reverse: 'true' } },
+  { id: 'recent', label: '近期发售', params: { sort: 'released', reverse: 'true', releasedMax: 'today' } },
   { id: 'adv', label: 'ADV 剧情', params: { sort: 'rating', gameplay: 'ADV' } },
   { id: 'slg', label: 'SLG 策略', params: { sort: 'rating', gameplay: 'SLG' } },
   { id: 'rpg', label: 'RPG 角色扮演', params: { sort: 'rating', gameplay: 'RPG' } },
 ];
 
 export async function renderRank(app, query, { keepScroll = false } = {}) {
+  const mySeq = app.dataset.renderSeq;
   const savedScroll = keepScroll ? app.scrollTop : 0;
   const tabId = RANK_TABS.some((t) => t.id === query.tab) ? query.tab : 'rating';
   const page = Math.max(1, Number(query.page) || 1);
@@ -201,6 +204,7 @@ export async function renderRank(app, query, { keepScroll = false } = {}) {
 
   const qs = new URLSearchParams({ ...tab.params, page: String(page), results: '24' });
   const data = await api.get('/api/browse?' + qs.toString());
+  if (app.dataset.renderSeq !== mySeq) return;
   const startRank = (page - 1) * 24;
 
   app.innerHTML = `
@@ -253,10 +257,12 @@ export async function renderRank(app, query, { keepScroll = false } = {}) {
    3. 作品发现 (#/vn) —— 本地离线目录 + VNDB 实时全库双引擎
    ========================================================================== */
 export async function renderDiscover(app, query, { keepScroll = false } = {}) {
+  const mySeq = app.dataset.renderSeq;
   const savedScroll = keepScroll ? app.scrollTop : 0;
   const scope = query.scope === 'vndb' || query.scope === 'local' ? query.scope : state.settings.defaultScope || 'local';
   const q = query.q || '';
-  const sort = query.sort || (q && scope === 'vndb' ? 'searchrank' : 'rating');
+  const rawSort = query.sort || (q && scope === 'vndb' ? 'searchrank' : 'rating');
+  const sort = scope === 'local' && rawSort === 'searchrank' ? 'rating' : rawSort;
   const reverse = query.reverse !== 'false';
   const page = Math.max(1, Number(query.page) || 1);
   const content = query.content || 'any';
@@ -443,6 +449,7 @@ export async function renderDiscover(app, query, { keepScroll = false } = {}) {
       data = await api.post('/api/vn', { q, sort, reverse, page, results: 24, filters, count: true });
     }
 
+    if (app.dataset.renderSeq !== mySeq) return;
     const items = data.items || [];
     if (!items.length) {
       box.innerHTML = `
@@ -492,14 +499,19 @@ export async function renderDiscover(app, query, { keepScroll = false } = {}) {
 /* ==========================================================================
    4. 沉浸式作品详情 (#/vn/:id)
    ========================================================================== */
-export async function renderVnDetail(app, id) {
+export async function renderVnDetail(app, id, { keepScroll = false } = {}) {
+  const mySeq = app.dataset.renderSeq;
+  const savedScroll = keepScroll ? app.scrollTop : 0;
   desktopHost.setTitle(`作品 ${id}`, app);
-  app.innerHTML = `<div class="page-loader"><div class="spinner"></div><span>正在载入 ${esc(id)} 资料…</span></div>`;
+  if (!keepScroll) {
+    app.innerHTML = `<div class="page-loader"><div class="spinner"></div><span>正在载入 ${esc(id)} 资料…</span></div>`;
+  }
 
   let vn;
   try {
     vn = await api.get('/api/vn/' + encodeURIComponent(id));
   } catch (err) {
+    if (app.dataset.renderSeq !== mySeq) return;
     app.innerHTML = `
       <div class="container">
         <div class="empty-state">
@@ -514,6 +526,7 @@ export async function renderVnDetail(app, id) {
     app.querySelector('#detailRetry')?.addEventListener('click', () => renderVnDetail(app, id));
     return;
   }
+  if (app.dataset.renderSeq !== mySeq) return;
 
   const title = vnTitle(vn);
   const orig = vnOrigTitle(vn);
@@ -762,6 +775,7 @@ export async function renderVnDetail(app, id) {
 
   // 异步拉取 Bangumi 外部评分
   api.get('/api/extscore/' + encodeURIComponent(id)).then((ext) => {
+    if (app.dataset.renderSeq !== mySeq) return;
     const box = app.querySelector('#bgmScoreBox');
     if (!box) return;
     const bgm = ext?.sources?.bangumi;
@@ -785,20 +799,20 @@ export async function renderVnDetail(app, id) {
     if (coverUrl) openLightbox([{ url: coverUrl, fallback: vn.image?.thumbnail, caption: title }], 0);
   });
   app.querySelector('#btnDetailPlay')?.addEventListener('click', () => {
-    openPlayedModal({ vn: id, title, onSaved: () => renderVnDetail(app, id) });
+    openPlayedModal({ vn: id, title, onSaved: () => renderVnDetail(app, id, { keepScroll: true }) });
   });
   app.querySelector('#myScoreBox')?.addEventListener('click', () => {
-    openPlayedModal({ vn: id, title, onSaved: () => renderVnDetail(app, id) });
+    openPlayedModal({ vn: id, title, onSaved: () => renderVnDetail(app, id, { keepScroll: true }) });
   });
   app.querySelector('#btnEditMyNote')?.addEventListener('click', () => {
-    openPlayedModal({ vn: id, title, onSaved: () => renderVnDetail(app, id) });
+    openPlayedModal({ vn: id, title, onSaved: () => renderVnDetail(app, id, { keepScroll: true }) });
   });
   app.querySelector('#btnDetailFav')?.addEventListener('click', async () => {
     try {
       if (state.favMap.has(id)) { await api.post('/api/favorites/remove', { vn: id }); toast('已移出收藏夹', 'info'); }
       else { await api.post('/api/favorites', { vn: id }); toast('已加入收藏夹', 'ok'); }
       await refreshPersonalMaps();
-      renderVnDetail(app, id);
+      renderVnDetail(app, id, { keepScroll: true });
     } catch (err) { toast(err.message, 'err'); }
   });
   app.querySelector('#btnDetailPop')?.addEventListener('click', () => desktopHost.openTab(`#/vn/${id}`, title));
@@ -964,12 +978,14 @@ export async function renderVnDetail(app, id) {
     b.addEventListener('click', () => renderTab(b.dataset.dtab));
   });
   renderTab(activeTab);
+  if (keepScroll && savedScroll > 0) requestAnimationFrame(() => { app.scrollTop = savedScroll; });
 }
 
 /* ==========================================================================
    5. 全站聚合搜索 (#/search)
    ========================================================================== */
 export async function renderSearch(app, query) {
+  const mySeq = app.dataset.renderSeq;
   const q = (query.q || '').trim();
   desktopHost.setTitle(q ? `搜索 · ${q}` : '全站搜索', app);
   if (!q) {
@@ -982,6 +998,7 @@ export async function renderSearch(app, query) {
     api.get('/api/browse?' + new URLSearchParams({ q, results: '12', sort: 'rating' })),
     api.get('/api/search?' + new URLSearchParams({ q })),
   ]);
+  if (app.dataset.renderSeq !== mySeq) return;
 
   const localItems = localRes.status === 'fulfilled' ? (localRes.value.items || []) : [];
   const live = liveRes.status === 'fulfilled' ? liveRes.value : { vn: [], producers: [], characters: [], tags: [] };

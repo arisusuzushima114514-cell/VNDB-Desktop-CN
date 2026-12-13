@@ -12,6 +12,8 @@ const SERVICE = path.join(ROOT, 'service-v5');
 const { validateRecord, importPlayed } = await import(pathToFileURL(path.join(SERVICE, 'src', 'played-store.js')).href);
 const { LoginRateLimiter } = await import(pathToFileURL(path.join(SERVICE, 'src', 'auth.js')).href);
 const { recommendationBatch } = await import(pathToFileURL(path.join(SERVICE, 'src', 'recommend.js')).href);
+const { browseRows } = await import(pathToFileURL(path.join(SERVICE, 'src', 'browse.js')).href);
+const { compareSemver, isSafeBundlePath } = await import(pathToFileURL(path.join(SERVICE, 'src', 'app-updater.mjs')).href);
 
 const baseTmp = process.env.SMOKE_TMP_DIR || os.tmpdir();
 const tmpDir = fs.mkdtempSync(path.join(baseTmp, 'vndb-desktop-test-'));
@@ -72,6 +74,21 @@ try {
   assert.deepEqual(picked.items.map((x) => x.id), ['v1', 'v3']);
   console.log('[PASS] recommend MMR batch diversification');
 
+  // 3b. browseRows releasedMax guard & app-updater semver/path security
+  const futureFiltered = browseRows([
+    { id: 'v1', t: 'Past', rel: '2020-05-01', r: 80, vc: 100, tg: [] },
+    { id: 'v2', t: 'Future', rel: '2099-01-01', r: 90, vc: 100, tg: [] },
+  ], { sort: 'released', releasedMax: 'today' });
+  assert.deepEqual(futureFiltered.items.map((x) => x.id), ['v1']);
+  assert.equal(compareSemver('1.2.0', '1.1.9'), 1);
+  assert.equal(compareSemver('v1.2.0', '1.2.0'), 0);
+  assert.equal(isSafeBundlePath('public/js/app.js'), true);
+  assert.equal(isSafeBundlePath('src/app-updater.mjs'), true);
+  assert.equal(isSafeBundlePath('user-data/played.json'), false);
+  assert.equal(isSafeBundlePath('../VNDB-WPF.exe'), false);
+  assert.equal(isSafeBundlePath('data/catalog.jsonl'), false);
+  console.log('[PASS] browse releasedMax & app-updater path/semver guards');
+
   // 4. Bridge + Server integration test
   const password = crypto.randomBytes(32).toString('hex');
   const bridge = spawn(process.execPath, [path.join(SERVICE, 'bridge.cjs')], {
@@ -127,7 +144,10 @@ try {
   const catStatus = await (await fetch(`${base}/api/catalog/status`)).json();
   assert.ok(catStatus.vnCount >= 20);
   assert.ok(['user-updated', 'bundled', 'sample'].includes(catStatus.source));
-  console.log(`[PASS] catalog status (${catStatus.source}, ${catStatus.vnCount} VNs)`);
+  const appVer = await (await fetch(`${base}/api/app/version`)).json();
+  assert.ok(/^\d+\.\d+\.\d+/.test(appVer.appVersion));
+  assert.equal(appVer.canHotRestart, true);
+  console.log(`[PASS] catalog status (${catStatus.source}, ${catStatus.vnCount} VNs) & app version (v${appVer.appVersion})`);
 
   const badEnc = await fetch(`${base}/api/vn/%E0%A4%A`, { headers: { Cookie: cookie } });
   assert.equal(badEnc.status, 400);

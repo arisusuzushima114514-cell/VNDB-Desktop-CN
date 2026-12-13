@@ -30,7 +30,7 @@ function classifyCached(r) {
   return c;
 }
 export function browseRows(rows, p = {}) {
-  const supported = new Set(['q','page','results','sort','reverse','content','gameplay','gameplayMode','age']);
+  const supported = new Set(['q','page','results','sort','reverse','content','gameplay','gameplayMode','age','releasedMax']);
   for (const [key,value] of Object.entries(p)) {
     // Missing and genuinely empty controls are harmless. false/0 remain explicit
     // conditions: treating them as empty could silently discard negated filters.
@@ -48,8 +48,11 @@ export function browseRows(rows, p = {}) {
   // 当前目录记录没有发行版 minage；不能把未知作品误当全年龄。
   if (age === 'r18' || age === 'non-r18') { const e = new Error('本地目录缺少发行年龄评级数据，无法安全筛出全年龄或18+。请切换VNDB远程资料库，并依据发行版评级核对。'); e.status = 400; throw e; }
   const gameplay = String(p.gameplay || '').split(',').filter(v => ['ADV','SLG','RPG'].includes(v));
+  const rawRelMax = String(p.releasedMax || '').trim();
+  const relMax = rawRelMax === 'today' ? new Date().toISOString().slice(0, 10) : (/^\d{4}(-\d{2}(-\d{2})?)?$/.test(rawRelMax) ? rawRelMax : '');
   const selected = rows.filter(r => {
     const c = classifyCached(r);
+    if (relMax && (!r.rel || String(r.rel) > relMax)) return false;
     return (!q || [r.id,r.t,r.alt,...(r.zh || []),...(r.dev || []),...(r.searchAliases || [])].join('\n').toLowerCase().includes(q)) && (age === 'any' || (age === 'unknown' && c.age.status === 'unknown')) && (content === 'any' || c.adultContent.status === content) && (!gameplay.length || (p.gameplayMode === 'all' ? gameplay.every(g => c.gameplay.includes(g)) : gameplay.some(g => c.gameplay.includes(g))));
   });
   const key = {id:'id',title:'t',rating:'r',released:'rel',votecount:'vc'}[sort];
