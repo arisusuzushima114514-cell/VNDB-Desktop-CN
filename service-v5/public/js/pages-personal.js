@@ -1052,8 +1052,8 @@ export async function renderSettings(app) {
         <div class="panel-head"><h3 class="panel-title">窗口与后台运行</h3></div>
         <div class="switch-row">
           <div>
-            <div style="font-weight:700">缩小（—）或关闭（×）主窗口时最小化到右下角系统托盘</div>
-            <div style="font-size:12.5px;color:var(--text-3)">开启后点击最小化或关闭都会收进右下角系统托盘后台运行（点击托盘图标即刻恢复）；右键托盘图标可彻底退出</div>
+            <div style="font-weight:700">关闭（×）主窗口时最小化到右下角系统托盘</div>
+            <div style="font-size:12.5px;color:var(--text-3)">点最小化（—）始终缩小到下方任务栏不消失；开启此项后点关闭（×）会收进右下角系统托盘后台运行（右键托盘图标可彻底退出）</div>
           </div>
           <label class="switch"><input type="checkbox" id="setTray" ${s.minimizeToTray ? 'checked' : ''} /><span class="slider"></span></label>
         </div>

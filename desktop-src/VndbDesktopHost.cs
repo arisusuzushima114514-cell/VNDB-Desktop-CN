@@ -44,6 +44,9 @@ namespace VndbStudio
             catch { }
         }
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern uint RegisterWindowMessage(string lpString);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         public static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string lpName);
 
@@ -341,15 +344,29 @@ namespace VndbStudio
             };
             Content = _webView;
 
-            SourceInitialized += (s, e) => NativeWin32.ApplyTitleBarTheme(this, _host.IsDarkTheme);
+            SourceInitialized += (s, e) =>
+            {
+                NativeWin32.ApplyTitleBarTheme(this, _host.IsDarkTheme);
+                if (IsPrimary)
+                {
+                    var src = HwndSource.FromVisual(this) as HwndSource;
+                    if (src != null) src.AddHook(_host.HandleWndProc);
+                }
+            };
             Loaded += OnLoadedAsync;
-            StateChanged += OnWindowStateChanged;
             Closing += OnWindowClosing;
             Closed += OnWindowClosed;
         }
 
         public void HideToTray()
         {
+            if (!_host.EnsureTrayIconVisible())
+            {
+                // 若系统托盘不可用，退回普通最小化到任务栏，绝不让窗口凭空消失
+                ShowInTaskbar = true;
+                WindowState = WindowState.Minimized;
+                return;
+            }
             ShowInTaskbar = false;
             Hide();
             _host.NotifyMinimizedToTrayOnce();
@@ -371,14 +388,6 @@ namespace VndbStudio
             finally
             {
                 _restoring = false;
-            }
-        }
-
-        private void OnWindowStateChanged(object sender, EventArgs e)
-        {
-            if (IsPrimary && !_restoring && !_host.IsQuitting && _host.MinimizeToTray && WindowState == WindowState.Minimized)
-            {
-                HideToTray();
             }
         }
 
@@ -503,7 +512,9 @@ namespace VndbStudio
         private Task<CoreWebView2Environment> _envTask;
         private VndbWindow _primaryWindow;
         private Forms.NotifyIcon _trayIcon;
+        private Icon _trayIconObj;
         private Forms.ToolStripMenuItem _trayToggleItem;
+        private readonly uint _taskbarCreatedMsg = NativeWin32.RegisterWindowMessage("TaskbarCreated");
         private int _cascadeCounter;
         private bool _trayHintShown;
 
@@ -629,23 +640,66 @@ namespace VndbStudio
             }
         }
 
+        public bool EnsureTrayIconVisible()
+        {
+            try
+            {
+                if (_trayIcon == null) SetupTrayIcon();
+                if (_trayIcon == null) return false;
+                if (!_trayIcon.Visible) _trayIcon.Visible = true;
+                return _trayIcon.Visible;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public IntPtr HandleWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            if (_taskbarCreatedMsg != 0 && (uint)msg == _taskbarCreatedMsg && !IsQuitting)
+            {
+                try
+                {
+                    if (_trayIcon != null)
+                    {
+                        _trayIcon.Visible = false;
+                        _trayIcon.Visible = true;
+                    }
+                    else
+                    {
+                        SetupTrayIcon();
+                    }
+                }
+                catch { }
+            }
+            return IntPtr.Zero;
+        }
+
         public void SetupTrayIcon()
         {
+            if (_trayIcon != null)
+            {
+                try { _trayIcon.Visible = true; } catch { }
+                return;
+            }
             Icon trayIco = null;
             try
             {
                 string icoFile = ResolveIconFilePath();
                 if (icoFile != null)
                 {
-                    trayIco = new Icon(icoFile, new System.Drawing.Size(32, 32));
+                    try { trayIco = new Icon(icoFile, new System.Drawing.Size(32, 32)); }
+                    catch { trayIco = new Icon(icoFile); }
                 }
-                else
+                if (trayIco == null)
                 {
                     string exePath = Process.GetCurrentProcess().MainModule.FileName;
                     trayIco = System.Drawing.Icon.ExtractAssociatedIcon(exePath);
                 }
             }
             catch { }
+            _trayIconObj = trayIco;
 
             var menu = new Forms.ContextMenuStrip();
 
@@ -673,7 +727,7 @@ namespace VndbStudio
 
             menu.Items.Add(new Forms.ToolStripSeparator());
 
-            _trayToggleItem = new Forms.ToolStripMenuItem("缩小或关闭时最小化到后台托盘")
+            _trayToggleItem = new Forms.ToolStripMenuItem("点关闭（×）时最小化到后台托盘")
             {
                 CheckOnClick = true,
                 Checked = MinimizeToTray
@@ -823,6 +877,11 @@ namespace VndbStudio
             {
                 try { _trayIcon.Visible = false; _trayIcon.Dispose(); } catch { }
                 _trayIcon = null;
+            }
+            if (_trayIconObj != null)
+            {
+                try { _trayIconObj.Dispose(); } catch { }
+                _trayIconObj = null;
             }
             if (Backend != null)
             {
