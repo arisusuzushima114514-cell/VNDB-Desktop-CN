@@ -439,7 +439,7 @@ export function openPlayedModal({ vn, title = '', existing = null, onSaved = nul
         </label>` : `
         <div style="font-size:12px;color:var(--text-3);padding:6px 2px 0;display:flex;align-items:center;justify-content:space-between;gap:8px">
           <span>想在打分时顺便把评分同步回 VNDB 官网？</span>
-          <a href="#/settings" id="pmGoVndbBind" style="color:var(--accent);font-weight:600">前往绑定 VNDB Token →</a>
+          <a href="#/vndb-sync" id="pmGoVndbBind" style="color:var(--accent);font-weight:600">前往绑定 VNDB Token →</a>
         </div>`}`,
     footHtml: `
       ${rec ? '<button type="button" class="btn btn-danger" id="pmDelete" style="margin-right:auto">删除记录</button>' : ''}

@@ -9,7 +9,7 @@ import {
   renderPlayed, renderFavorites, renderRecommend,
   renderTags, renderTagDetail, renderProducers, renderProducerDetail,
   renderCharacters, renderCharacterDetail, renderReleases, renderTraits, renderTraitDetail,
-  renderTransfer, renderSettings,
+  renderTransfer, renderSettings, renderVndbSync,
 } from './pages-personal.js';
 
 const appRoot = document.getElementById('app');
@@ -43,6 +43,7 @@ function routeMeta(rawHash) {
   if (pathname.startsWith('/character')) return { key: 'characters', icon: '👤', title: '登场角色' };
   if (pathname.startsWith('/release')) return { key: 'releases', icon: '💿', title: '发售版本' };
   if (pathname.startsWith('/trait')) return { key: 'traits', icon: '✨', title: '角色属性' };
+  if (pathname.startsWith('/vndb-sync')) return { key: 'vndb-sync', icon: '🔄', title: 'VNDB 官网同步' };
   if (pathname.startsWith('/transfer') || pathname.startsWith('/settings')) return { key: 'settings', icon: '⚙', title: pathname.startsWith('/transfer') ? '备份与迁移' : '设置与备份' };
   return { key: 'home', icon: '🏠', title: '首页精选' };
 }
@@ -126,6 +127,7 @@ async function renderIntoTab(tab, { keepState = false } = {}) {
     else if (pathname === '/releases') await renderReleases(tab.pane, query);
     else if (pathname === '/traits') await renderTraits(tab.pane, query);
     else if ((m = /^\/trait\/(i\d+)$/.exec(pathname))) await renderTraitDetail(tab.pane, m[1]);
+    else if (pathname === '/vndb-sync') await renderVndbSync(tab.pane);
     else if (pathname === '/transfer') await renderTransfer(tab.pane);
     else if (pathname === '/settings') await renderSettings(tab.pane);
     else await renderHome(tab.pane);
@@ -282,6 +284,13 @@ function syncChrome() {
   if (favBadge) {
     favBadge.textContent = String(state.favMap.size);
     favBadge.hidden = state.favMap.size === 0;
+  }
+  const vndbSyncBadge = document.getElementById('navVndbSyncBadge');
+  if (vndbSyncBadge) {
+    const bound = Boolean(state.vndbAccount?.connected);
+    vndbSyncBadge.textContent = '已绑';
+    vndbSyncBadge.classList.toggle('update-dot', bound);
+    vndbSyncBadge.hidden = !bound;
   }
   const trayBtn = document.getElementById('btnHideToTray');
   if (trayBtn) trayBtn.hidden = !desktopHost.available;

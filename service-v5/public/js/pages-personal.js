@@ -1187,7 +1187,7 @@ export async function renderSettings(app) {
         <div class="panel-head">
           <div>
             <h3 class="panel-title">VNDB 官网账号与列表同步（Ulist）</h3>
-            <div style="font-size:12.5px;color:var(--text-3);margin-top:2px">免 Token 可一键导入任意公开 VNDB 列表；绑定个人 API Token 后可在打分时选择同步写回 VNDB 官网</div>
+            <div style="font-size:12.5px;color:var(--text-3);margin-top:2px">免 Token 可一键导入任意公开 VNDB 列表；绑定个人 API Token 后可在打分时选择同步写回 VNDB 官网（也可在左侧「<a href="#/vndb-sync" style="color:var(--accent)">VNDB 官网同步</a>」直达）</div>
           </div>
           <span class="chip ${vndbAcc?.connected ? 'emerald' : ''}">${vndbAcc?.connected ? `已绑定 ${esc(vndbAcc.username)}` : '未绑定 Token'}</span>
         </div>
@@ -1482,5 +1482,240 @@ export async function renderSettings(app) {
       await saveSettings({ defaultScope: b.dataset.sc });
       renderSettings(app);
     });
+  });
+}
+
+/* ==========================================================================
+   7. VNDB 官网同步专页 (#/vndb-sync)
+   ========================================================================== */
+export async function renderVndbSync(app) {
+  desktopHost.setTitle('VNDB 官网同步', app);
+  const vndbAcc = await api.get('/api/vndb/account').catch(() => state.vndbAccount);
+  if (vndbAcc) state.vndbAccount = vndbAcc;
+  const defaultUser = vndbAcc?.username || vndbAcc?.userId || '';
+  let fetched = null;
+
+  app.innerHTML = `
+    <div class="container" style="max-width:920px">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">VNDB 官网同步</h2>
+          <div style="font-size:13px;color:var(--text-3);margin-top:4px">
+            一键导入你在 vndb.org 官网记录的已玩 / 评分 / 想玩列表；绑定个人 API Token 后，打分时可自由勾选是否同步写回官网
+          </div>
+        </div>
+        <span class="chip ${vndbAcc?.connected ? 'emerald' : 'active'}">${vndbAcc?.connected ? `已绑定 ${esc(vndbAcc.username)}` : '免 Token 可导入公开列表'}</span>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h3 class="panel-title">一键导入 VNDB 官网列表（Ulist）</h3>
+            <div style="font-size:12.5px;color:var(--text-3);margin-top:2px">输入 VNDB 用户名或用户编号（如 <code>u12345</code>）即可拉取公开列表；若下方已绑定带 <code>listread</code> 权限的 Token，将自动拉取私密列表</div>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+          <input type="text" id="vsUser" class="input" style="flex:1;min-width:240px" value="${esc(defaultUser)}" placeholder="输入 VNDB 用户名或 u12345…" />
+          <button type="button" class="btn btn-primary" id="vsFetchBtn">查询官网列表</button>
+        </div>
+
+        <div id="vsBody">
+          <div style="padding:18px 16px;border-radius:10px;background:var(--surface-2);border:1px dashed var(--border);color:var(--text-2);font-size:13px;line-height:1.7">
+            查询后会先展示分类统计与部分作品预览，确认后才会合并写入本地档案：
+            <ul style="margin:6px 0 0 18px;padding:0;color:var(--text-3);font-size:12.5px">
+              <li>导入前自动为本地档案创建备份快照，安全可回滚；</li>
+              <li>本地已有记录默认自动跳过/仅补全空缺项，绝不覆盖你写好的本地游玩笔记；</li>
+              <li>支持自由勾选导入「已通关 / 已评分 / 在玩 / 搁置弃坑」到游玩档案，以及「想玩」到收藏夹。</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h3 class="panel-title">绑定 VNDB API Token（拉取私密列表 + 打分同步回官网）</h3>
+            <div style="font-size:12.5px;color:var(--text-3);margin-top:2px">绑定后，每次在作品页或游玩档案里打分时，可单次自由勾选是否同步评分、通关日期与评语回 vndb.org</div>
+          </div>
+          <span class="chip ${vndbAcc?.connected ? 'emerald' : ''}">${vndbAcc?.connected ? `已绑定 ${esc(vndbAcc.username)}` : '未绑定 Token'}</span>
+        </div>
+
+        ${vndbAcc?.connected ? `
+          <div class="kv-list" style="margin-bottom:14px">
+            <div class="kv-item">
+              <span class="kv-k">已绑定官网账号</span>
+              <span class="kv-v">
+                <strong>${esc(vndbAcc.username)}</strong> (${esc(vndbAcc.userId)}) · Token <code>${esc(vndbAcc.tokenMasked || '')}</code>
+                ${vndbAcc.canRead ? '<span class="chip emerald" style="margin-left:6px">listread 读取</span>' : ''}
+                ${vndbAcc.canWrite ? '<span class="chip emerald" style="margin-left:4px">listwrite 写回评分</span>' : '<span class="chip gold" style="margin-left:4px">未开 listwrite 权限</span>'}
+              </span>
+            </div>
+          </div>
+          ${vndbAcc.canWrite ? `
+            <div class="switch-row" style="padding-top:4px;margin-bottom:12px">
+              <div>
+                <div style="font-weight:700">打分弹窗默认勾选「同时将评分同步到 VNDB 官网」</div>
+                <div style="font-size:12.5px;color:var(--text-3)">开启后每次录入/修改评分默认勾选同步（保存前仍可单次取消勾选，仅保存本地）</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="vsDefaultSync" ${vndbAcc.defaultSyncScore !== false ? 'checked' : ''} /><span class="slider"></span></label>
+            </div>` : ''}
+          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+            <button type="button" class="btn" id="vsTokenPage">管理官网 Token ↗</button>
+            <button type="button" class="btn btn-danger" id="vsDisconnect">解除绑定</button>
+          </div>` : `
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+            <input type="password" class="input" id="vsTokenInput" placeholder="粘贴 VNDB API Token（在官网 Profile → Applications 生成，勾选 listread + listwrite）" style="flex:1;min-width:260px" autocomplete="off" />
+            <button type="button" class="btn btn-primary" id="vsBindBtn">验证并绑定</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+            <button type="button" class="btn" id="vsTokenPage">前往 VNDB 生成 Token ↗</button>
+            <span id="vsBindMsg" style="font-size:12.5px;color:var(--text-2)">Token 严格仅保存在本机 user-data 目录，绝不明文回传或上传第三方</span>
+          </div>`}
+      </div>
+    </div>`;
+
+  const userInput = app.querySelector('#vsUser');
+  const fetchBtn = app.querySelector('#vsFetchBtn');
+  const bodyEl = app.querySelector('#vsBody');
+
+  const doFetch = async () => {
+    const u = userInput.value.trim();
+    if (!u) { toast('请输入 VNDB 用户名或 uID', 'err'); return; }
+    fetchBtn.disabled = true;
+    fetched = null;
+    bodyEl.innerHTML = `<div style="padding:26px;text-align:center;color:var(--text-2)">正在从 api.vndb.org 拉取「${esc(u)}」的列表，请稍候…</div>`;
+    try {
+      const data = await api.post('/api/vndb/ulist/preview', { user: u });
+      fetched = data;
+      const c = data.counts || {};
+      if (!c.total) {
+        bodyEl.innerHTML = `<div style="padding:20px;text-align:center;border-radius:10px;background:var(--surface-2);color:var(--text-3)">账号 <strong>${esc(data.user.username)} (${esc(data.user.id)})</strong> 下暂未查到公开条目（若列表设为私密，请先在下方绑定带 <code>listread</code> 权限的 Token）。</div>`;
+        return;
+      }
+      bodyEl.innerHTML = `
+        <div style="padding:14px 16px;border-radius:11px;background:var(--surface-2);border:1px solid var(--border);margin-bottom:14px">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+            <div>
+              <strong style="font-size:15px">${esc(data.user.username)}</strong>
+              <span class="chip" style="margin-left:6px">${esc(data.user.id)}</span>
+              ${data.usedPrivateToken ? '<span class="chip emerald" style="margin-left:4px">已启用 Token（含私密项）</span>' : '<span class="chip" style="margin-left:4px">公开列表</span>'}
+            </div>
+            <span style="font-size:13px;color:var(--text-2)">共查到 <strong>${c.total}</strong> 部作品</span>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:12px">
+            <span class="chip emerald">已通关 ${c.finished || 0}</span>
+            <span class="chip active">已评分 ${c.voted || 0}</span>
+            <span class="chip">在玩 ${c.playing || 0}</span>
+            <span class="chip">搁置/弃坑 ${c.stalledDropped || 0}</span>
+            <span class="chip gold">想玩 ${c.wishlist || 0}</span>
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;font-size:13px;margin-bottom:14px">
+          <label style="display:flex;align-items:center;gap:7px;cursor:pointer"><input type="checkbox" id="vsIncFin" checked /> 导入「已通关」到游玩档案 (${c.finished || 0})</label>
+          <label style="display:flex;align-items:center;gap:7px;cursor:pointer"><input type="checkbox" id="vsIncVote" checked /> 导入「已评分」到游玩档案 (${c.voted || 0})</label>
+          <label style="display:flex;align-items:center;gap:7px;cursor:pointer"><input type="checkbox" id="vsIncPlay" /> 导入「在玩」到游玩档案 (${c.playing || 0})</label>
+          <label style="display:flex;align-items:center;gap:7px;cursor:pointer"><input type="checkbox" id="vsIncDrop" /> 导入「搁置/弃坑」到游玩档案 (${c.stalledDropped || 0})</label>
+          <label style="display:flex;align-items:center;gap:7px;cursor:pointer"><input type="checkbox" id="vsIncWish" checked /> 导入「想玩」到我的收藏夹 (${c.wishlist || 0})</label>
+          <label style="display:flex;align-items:center;gap:7px;cursor:pointer"><input type="checkbox" id="vsOverwrite" /> 用官网评分覆盖本地已有评分</label>
+        </div>
+
+        <div style="font-size:12px;color:var(--text-3);margin-bottom:6px">部分条目预览（按评分降序）：</div>
+        <div style="display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto;padding-right:4px;margin-bottom:14px">
+          ${(data.preview || []).slice(0, 16).map((it) => `
+            <a href="#/vn/${esc(it.vn)}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 11px;border-radius:8px;background:var(--surface-2);font-size:12.5px;color:inherit;text-decoration:none">
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0"><strong>${esc(it.zhTitle || it.title)}</strong> <span style="color:var(--text-3)">${esc(it.vn)}</span></span>
+              <span style="display:flex;gap:5px;flex-shrink:0;align-items:center">
+                ${it.score != null ? `<span class="score-pill ${ratingTier(it.score * 10)}" style="font-size:11px;padding:1px 6px">★ ${it.score}</span>` : ''}
+                ${it.isWishlist ? '<span class="chip gold" style="font-size:10.5px;padding:1px 6px">想玩</span>' : ''}
+                ${it.isFinished ? '<span class="chip emerald" style="font-size:10.5px;padding:1px 6px">已通关</span>' : ''}
+              </span>
+            </a>`).join('')}
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+          <button type="button" class="btn btn-primary" id="vsConfirmBtn">确认导入到本地档案</button>
+          <span id="vsImportMsg" style="font-size:12.5px;color:var(--text-2)">导入前会自动备份当前游玩档案</span>
+        </div>`;
+
+      const confirmBtn = bodyEl.querySelector('#vsConfirmBtn');
+      const importMsg = bodyEl.querySelector('#vsImportMsg');
+      confirmBtn?.addEventListener('click', async () => {
+        if (!fetched?.syncId) return;
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = '正在导入…';
+        try {
+          const res = await api.post('/api/vndb/ulist/import', {
+            syncId: fetched.syncId,
+            user: fetched.user.id,
+            includeFinished: Boolean(bodyEl.querySelector('#vsIncFin')?.checked),
+            includeVoted: Boolean(bodyEl.querySelector('#vsIncVote')?.checked),
+            includePlaying: Boolean(bodyEl.querySelector('#vsIncPlay')?.checked),
+            includeStalledDropped: Boolean(bodyEl.querySelector('#vsIncDrop')?.checked),
+            includeWishlist: Boolean(bodyEl.querySelector('#vsIncWish')?.checked),
+            overwriteExistingScore: Boolean(bodyEl.querySelector('#vsOverwrite')?.checked),
+          });
+          await refreshPersonalMaps();
+          toast(`VNDB 导入完成：游玩档案 +${res.playedAdded}（更新 ${res.playedUpdated}），收藏夹 +${res.favAdded}`, 'ok', 4800);
+          confirmBtn.textContent = '已完成本次导入';
+          importMsg.innerHTML = `导入成功！游玩档案新增 <strong>${res.playedAdded}</strong>、更新 <strong>${res.playedUpdated}</strong>（跳过 ${res.playedSkipped}），收藏夹新增 <strong>${res.favAdded}</strong> · <a href="#/played" style="color:var(--accent);font-weight:600">前往游玩档案 →</a> · <a href="#/favorites" style="color:var(--accent);font-weight:600">前往收藏夹 →</a>`;
+        } catch (err) {
+          toast('导入失败：' + err.message, 'err', 4500);
+          importMsg.textContent = '导入失败：' + err.message;
+          importMsg.style.color = 'var(--rose)';
+          confirmBtn.disabled = false;
+          confirmBtn.textContent = '确认导入到本地档案';
+        }
+      });
+    } catch (err) {
+      bodyEl.innerHTML = `<div style="padding:16px;border-radius:10px;background:var(--surface-2);color:var(--rose);font-size:13px">拉取失败：${esc(err.message)}</div>`;
+    } finally {
+      fetchBtn.disabled = false;
+    }
+  };
+
+  fetchBtn?.addEventListener('click', doFetch);
+  userInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doFetch(); } });
+
+  app.querySelector('#vsTokenPage')?.addEventListener('click', () => {
+    desktopHost.openExternal(vndbAcc?.tokenPageUrl || 'https://vndb.org/u/tokens');
+  });
+  app.querySelector('#vsBindBtn')?.addEventListener('click', async (e) => {
+    const input = app.querySelector('#vsTokenInput');
+    const msg = app.querySelector('#vsBindMsg');
+    const token = (input?.value || '').trim();
+    if (!token) { toast('请先粘贴 VNDB API Token', 'err'); return; }
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    msg.textContent = '正在向 VNDB 官网验证 Token 权限…';
+    msg.style.color = 'var(--text-2)';
+    try {
+      const res = await api.post('/api/vndb/account', { token });
+      await refreshVndbAccount();
+      toast(`已成功绑定 VNDB 账号：${res.username} (${res.userId})`, 'ok', 4000);
+      renderVndbSync(app);
+    } catch (err) {
+      msg.textContent = '绑定失败：' + err.message;
+      msg.style.color = 'var(--rose)';
+      toast('绑定失败：' + err.message, 'err', 4500);
+      btn.disabled = false;
+    }
+  });
+  app.querySelector('#vsDefaultSync')?.addEventListener('change', async (e) => {
+    try {
+      await api.post('/api/vndb/account', { defaultSyncScore: e.target.checked });
+      await refreshVndbAccount();
+      toast(e.target.checked ? '已开启：打分时默认勾选同步到 VNDB 官网' : '已关闭：打分时默认仅保存在本地（可手动勾选同步）', 'ok');
+    } catch (err) { toast(err.message, 'err'); }
+  });
+  app.querySelector('#vsDisconnect')?.addEventListener('click', async () => {
+    if (!confirm('确认解除 VNDB 官网账号绑定并删除本机保存的 Token 吗？（不会影响本地游玩档案）')) return;
+    try {
+      await api.post('/api/vndb/account', { disconnect: true });
+      await refreshVndbAccount();
+      toast('已解除 VNDB 账号绑定', 'info');
+      renderVndbSync(app);
+    } catch (err) { toast(err.message, 'err'); }
   });
 }
