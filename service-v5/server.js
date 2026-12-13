@@ -20,6 +20,7 @@ import { AppUpdater } from './src/app-updater.mjs';
 import { CatalogUpdater } from './src/catalog-updater.mjs';
 import { MediaProxy } from './src/media-proxy.mjs';
 import { VndbUlistSync } from './src/vndb-ulist.mjs';
+import { AiTranslator } from './src/ai-translator.mjs';
 import { NativeKana } from './src/reading-kana.mjs';
 import { Translator } from './src/translate.js';
 import { ReadingLocalizer } from './src/reading-localize.mjs';
@@ -154,6 +155,7 @@ const appUpdater = new AppUpdater({
   canHotRestart: DESKTOP_MODE && typeof process.send === 'function',
 });
 const vndbSync = new VndbUlistSync({ dataDir: DATA });
+const aiTranslator = new AiTranslator({ dataDir: DATA });
 const PORT = Number(process.env.PORT ?? 8787);
 if (DESKTOP_MODE && (!DESKTOP_LAUNCH_NONCE || !/^[a-f0-9]{64}$/i.test(DESKTOP_LAUNCH_NONCE))) {
   console.error('[启动失败] 桌面启动握手凭据无效'); process.exit(1);
@@ -226,27 +228,58 @@ fs.mkdirSync(path.join(DATA, 'cache'), { recursive: true });
 const transport = new Translator({ providerTimeoutMs: 5000, strictProviderResults: true });
 const reading = new ReadingTranslator({
   cacheFile: path.join(DATA, 'cache', 'native-reading-2.json'),
-  providers: transport.providers.map(([name, send], i) => ({
-    name, batchSize: i === 0 ? 24 : 12, batchBytes: i === 0 ? 2700 : i === 1 ? 495 : 840,
-    maxUnits: MAX_EXCERPT_UNITS, maxCalls: i === 0 ? 12 : i === 1 ? 8 : 4,
-    separatorBytes: i === 0 ? 0 : FALLBACK_BOUNDARY_BYTES, requireProgress: i !== 0,
-    languages: i === 1 ? ['en', 'ja'] : null,
-    async send(texts, from) {
-      try { return await (i === 0 ? send(texts, from) : sendPackedFallback(send, texts, from)); }
-      catch (error) {
-        const failure = new Error('Translation provider unavailable');
-        failure.retryAfterMs = Math.max(0, (transport.blockedUntil[name] || 0) - Date.now());
-        throw failure;
-      }
+  providers: [
+    {
+      name: '外部 AI',
+      enabled: () => aiTranslator.isActive(),
+      batchSize: 12,
+      batchBytes: 3600,
+      maxUnits: MAX_EXCERPT_UNITS,
+      maxCalls: 12,
+      separatorBytes: 0,
+      requireProgress: true,
+      async send(texts, from) {
+        try {
+          return await aiTranslator.translateBatch(texts, from, { singleLineUnits: true });
+        } catch (error) {
+          const failure = new Error(error?.message || 'External AI translator unavailable');
+          failure.retryAfterMs = 10_000;
+          throw failure;
+        }
+      },
     },
-  })),
+    ...transport.providers.map(([name, send], i) => ({
+      name, batchSize: i === 0 ? 24 : 12, batchBytes: i === 0 ? 2700 : i === 1 ? 495 : 840,
+      maxUnits: MAX_EXCERPT_UNITS, maxCalls: i === 0 ? 12 : i === 1 ? 8 : 4,
+      separatorBytes: i === 0 ? 0 : FALLBACK_BOUNDARY_BYTES, requireProgress: i !== 0,
+      languages: i === 1 ? ['en', 'ja'] : null,
+      async send(texts, from) {
+        try { return await (i === 0 ? send(texts, from) : sendPackedFallback(send, texts, from)); }
+        catch (error) {
+          const failure = new Error('Translation provider unavailable');
+          failure.retryAfterMs = Math.max(0, (transport.blockedUntil[name] || 0) - Date.now());
+          throw failure;
+        }
+      },
+    })),
+  ],
 });
 let compatibilityTranslator;
-const legacy = () => compatibilityTranslator ||= new Translator({
-  cacheFile: path.join(DATA, 'cache', 'translations-compat-v3.json'),
-  glossaryFile: path.join(ROOT, 'data', 'glossary.json'),
-  providerTimeoutMs: 5000,
-});
+const legacy = () => {
+  if (!compatibilityTranslator) {
+    compatibilityTranslator = new Translator({
+      cacheFile: path.join(DATA, 'cache', 'translations-compat-v3.json'),
+      glossaryFile: path.join(ROOT, 'data', 'glossary.json'),
+      providerTimeoutMs: 5000,
+    });
+    compatibilityTranslator.providers.unshift([
+      '外部 AI',
+      (texts, from) => aiTranslator.translateBatch(texts, from),
+      () => aiTranslator.isActive(),
+    ]);
+  }
+  return compatibilityTranslator;
+};
 const vndb = new NativeKana({ cacheFile: path.join(DATA, 'cache', 'native-kana-v1.json') });
 // 外部评分（Bangumi）：结果落在 cache/extscores.json，抓不到就静默降级
 configureExtScore({ cacheFile: path.join(DATA, 'cache', 'extscores.json') });
@@ -782,7 +815,7 @@ const routes = {
   'GET /api/desktop/settings': async () => loadDesktopSettings(),
   'POST /api/desktop/settings': async (ctx) => saveDesktopSettings(ctx.body || {}),
   'GET /api/browse': async ctx => browseRows(catalog(), ctx.query),
-  'GET /api/health': async () => ({ ok: true, app: 'vndb-cn', desktopMode: DESKTOP_MODE, version: appUpdater.readLocalVersion(), features: ['favorites', 'media-proxy', 'desktop-settings', 'catalog-updater', 'app-updater'], catalog: catalogUpdater.status({ vnCount: catalog().length }), translator: { ...transport.health(), ...reading.health() }, vndb: vndb.health(), media: mediaProxy.health() }),
+  'GET /api/health': async () => ({ ok: true, app: 'vndb-cn', desktopMode: DESKTOP_MODE, version: appUpdater.readLocalVersion(), features: ['favorites', 'media-proxy', 'desktop-settings', 'catalog-updater', 'app-updater', 'vndb-sync', 'ai-translator'], catalog: catalogUpdater.status({ vnCount: catalog().length }), translator: { ...transport.health(), ...reading.health(), aiActive: aiTranslator.isActive(), aiModel: aiTranslator.getConfigStatus().model || null, aiProtocol: aiTranslator.getConfigStatus().protocol }, vndb: vndb.health(), media: mediaProxy.health() }),
   'GET /api/app/version': async () => appUpdater.status(),
   'GET /api/app/check': async (ctx) => appUpdater.check({ force: ctx.query?.force === '1' || ctx.query?.force === 'true' }),
   'POST /api/app/update': async () => appUpdater.applyUpdate({
@@ -1297,6 +1330,25 @@ const routes = {
       }
     }
     return {ok:true,created:false,updated:result.updated,record:result.record,stats:result.doc.stats,count:result.doc.records.length, ...(vndbSyncRes ? { vndbSync: vndbSyncRes } : {})};
+  },
+
+  /* ---------------------------------------------------------- 外部 AI 翻译接入 */
+  'GET /api/ai-translate/config': async () => aiTranslator.getConfigStatus(),
+  'POST /api/ai-translate/config': async (ctx) => {
+    const status = aiTranslator.saveConfig(ctx.body || {});
+    reading.clearProviderBlock('外部 AI');
+    if (compatibilityTranslator) delete compatibilityTranslator.blockedUntil['外部 AI'];
+    return status;
+  },
+  'POST /api/ai-translate/test': async (ctx) => aiTranslator.testConnection({
+    sampleText: ctx.body?.sampleText,
+    override: ctx.body?.config || null,
+  }),
+  'POST /api/ai-translate/models': async (ctx) => aiTranslator.listModels(ctx.body?.config || ctx.body || null),
+  'POST /api/ai-translate/clear-cache': async () => {
+    const readingCleared = reading.clearCache();
+    const legacyCleared = compatibilityTranslator ? compatibilityTranslator.clearCache() : 0;
+    return { ok: true, cleared: readingCleared + legacyCleared, readingCleared, legacyCleared };
   },
 
   /* ---------------------------------------------------------- VNDB 官网账号与 Ulist 同步 */

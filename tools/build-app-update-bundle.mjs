@@ -102,9 +102,9 @@ const manifest = {
     fileCount: collected.length,
   },
   notes: notes.length ? notes : [
-    '「VNDB 官网同步」专页新增「上传本地评分到 VNDB 官网」面板：支持逐条自由勾选哪些作品同步/不同步、快捷全选/仅选已打分、实时进度条与防限流续传',
-    'Token 权限引导全面优化：当 Token 未勾选 listwrite 权限时在同步专页与打分弹窗明确提示原因，并支持一键粘贴新 Token 直接替换',
-    '左侧导航栏「资料库」下方独立入口直达「VNDB 官网同步」双向同步专页',
+    '左侧导航栏新增「AI 翻译接入」独立专页：原生支持 OpenAI 兼容协议（DeepSeek/硅基流动/GPT/通义千问/智谱/Kimi/OpenRouter/中转站/本地 Ollama）、Anthropic Claude、Google Gemini 与 DeepL API',
+    '内置 12 套一键服务商模板、可用模型在线拉取、自定义提示词与实时中英/中日试翻沙盒；未接入、关闭开关或接口异常时自动无缝回退内置原生翻译',
+    '支持一键清空历史翻译缓存以立即使用新 AI 引擎重翻作品简介；API Key 仅存本机 user-data 目录绝不明文暴露',
   ],
 };
 

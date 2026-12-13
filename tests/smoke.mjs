@@ -138,6 +138,40 @@ try {
         res.writeHead(204).end();
         return;
       }
+      if (req.method === 'GET' && u.pathname === '/v1/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'mock-gpt-4o-mini' }, { id: 'mock-deepseek-chat' }] }));
+        return;
+      }
+      if (req.method === 'POST' && u.pathname === '/v1/chat/completions') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          choices: [{ message: { content: '<think>reasoning...</think>在宁静的海滨小镇，樱花树下的一次偶然邂逅彻底改变了他们的命运。' } }],
+        }));
+        return;
+      }
+      if (req.method === 'POST' && u.pathname === '/v1/messages') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          content: [{ type: 'text', text: '这是 Claude 翻译出的中文简介。' }],
+        }));
+        return;
+      }
+      if (req.method === 'POST' && u.pathname.endsWith(':generateContent')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          candidates: [{ content: { parts: [{ text: '这是 Gemini 翻译出的中文简介。' }] } }],
+        }));
+        return;
+      }
+      if (req.method === 'POST' && u.pathname === '/v2/translate') {
+        const j = JSON.parse(bodyStr || '{}');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          translations: (j.text || []).map(() => ({ text: '这是 DeepL 翻译出的中文简介。' })),
+        }));
+        return;
+      }
       res.writeHead(404).end('not found');
     });
   });
@@ -289,6 +323,80 @@ try {
   assert.equal(patchedUlist?.body?.vote, 98);
   assert.equal('notes' in (patchedUlist?.body || {}), false);
   console.log('[PASS] VNDB account bind, Ulist import, push-item & optional PATCH score writeback');
+
+  // 6. Universal External AI Translator (OpenAI, Claude, Gemini, DeepL + fallback to native)
+  const ai0 = await (await fetch(`${base}/api/ai-translate/config`, { headers: { Cookie: cookie } })).json();
+  assert.equal(ai0.enabled, false);
+  assert.equal(ai0.active, false);
+  assert.ok(Array.isArray(ai0.presets) && ai0.presets.length >= 10);
+
+  const aiModels = await (await fetch(`${base}/api/ai-translate/models`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ protocol: 'openai', baseUrl: `${mockKanaBase}/v1`, apiKey: 'sk-test-123456789' }),
+  })).json();
+  assert.equal(aiModels.ok, true);
+  assert.ok(aiModels.models.includes('mock-deepseek-chat'));
+
+  const ai1 = await (await fetch(`${base}/api/ai-translate/config`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({
+      enabled: true,
+      presetId: 'deepseek',
+      protocol: 'openai',
+      baseUrl: `${mockKanaBase}/v1`,
+      model: 'mock-deepseek-chat',
+      apiKey: 'sk-test-secret-9999',
+    }),
+  })).json();
+  assert.equal(ai1.active, true);
+  assert.equal(ai1.hasKey, true);
+  assert.ok(!('apiKey' in ai1), 'must never leak raw AI apiKey');
+
+  const testOpenAi = await (await fetch(`${base}/api/ai-translate/test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ sampleText: 'Hello VN world' }),
+  })).json();
+  assert.equal(testOpenAi.ok, true);
+  assert.ok(testOpenAi.translated.includes('海滨小镇') && !testOpenAi.translated.includes('<think>'));
+
+  const testClaude = await (await fetch(`${base}/api/ai-translate/test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ sampleText: 'Hello', config: { protocol: 'anthropic', baseUrl: mockKanaBase, model: 'claude-3-5-haiku-latest' } }),
+  })).json();
+  assert.ok(testClaude.translated.includes('Claude'));
+
+  const testGemini = await (await fetch(`${base}/api/ai-translate/test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ sampleText: 'Hello', config: { protocol: 'gemini', baseUrl: mockKanaBase, model: 'gemini-2.5-flash' } }),
+  })).json();
+  assert.ok(testGemini.translated.includes('Gemini'));
+
+  const testDeepL = await (await fetch(`${base}/api/ai-translate/test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ sampleText: 'Hello', config: { protocol: 'deepl', baseUrl: mockKanaBase } }),
+  })).json();
+  assert.ok(testDeepL.translated.includes('DeepL'));
+
+  const clr = await (await fetch(`${base}/api/ai-translate/clear-cache`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: '{}',
+  })).json();
+  assert.equal(clr.ok, true);
+
+  const aiReset = await (await fetch(`${base}/api/ai-translate/config`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ reset: true }),
+  })).json();
+  assert.equal(aiReset.active, false);
+  console.log('[PASS] external AI translator (OpenAI/Claude/Gemini/DeepL + models + cache clear + native reset)');
 
   const exitPromise = new Promise((resolve) => bridge.once('exit', (code) => resolve(code)));
   bridge.stdin.write('stop\n');

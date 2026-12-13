@@ -14,7 +14,7 @@ const MAX_ENTRIES = 1200;
 const MAX_TICKETS = 96;
 const FAILED_MS = 12_000;
 const TICKET_MS = 20 * 60_000;
-const FOREGROUND_MS = 25_000;
+const FOREGROUND_MS = 45_000;
 const STRUCTURE = /\[(\/?)(spoiler|quote|code|url|b|i|u|s)(?:=([^\]\r\n]{0,4096}))?\]|\[[^\[\]\r\n]{0,140}\]|\r\n|\r|\n|https?:\/\/[^\s<>\[\]"“”]+|[\[\]]/giu;
 const LETTER = /\p{L}/u;
 const HAN = /\p{Script=Han}/u;
@@ -330,6 +330,25 @@ export class ReadingTranslator {
     this.stats.failed++;
   }
 
+  clearProviderBlock(name) {
+    if (name) this.blocked.delete(name);
+    else this.blocked.clear();
+  }
+
+  clearCache() {
+    const prevSize = this.cache.size;
+    this.cache.clear();
+    this.byKey.clear();
+    this.tickets.clear();
+    this.pending.clear();
+    this.blocked.clear();
+    this.dirty = false;
+    if (this.cacheFile) {
+      try { if (fs.existsSync(this.cacheFile)) fs.unlinkSync(this.cacheFile); } catch { /* ignore */ }
+    }
+    return prevSize;
+  }
+
   async step(item) {
     const { units, language } = item.plan;
     const missing = item.raw.flatMap((value, i) => value == null ? [i] : []);
@@ -337,7 +356,8 @@ export class ReadingTranslator {
     if (!provider) { this.failed(item); return; }
     // One provider batch per scheduling turn; revisited/new detail may go next.
     let more = false;
-    if (missing.length <= (provider.maxUnits || MAX_EXCERPT_UNITS) && (!provider.languages || provider.languages.includes(language)) && (this.blocked.get(provider.name) || 0) <= this.clock()) {
+    const enabled = !provider.enabled || provider.enabled();
+    if (enabled && missing.length <= (provider.maxUnits || MAX_EXCERPT_UNITS) && (!provider.languages || provider.languages.includes(language)) && (this.blocked.get(provider.name) || 0) <= this.clock()) {
       const next = missing.filter(i => i >= item.cursor);
       const batches = [];
       let bytes = 0, batch = [];

@@ -19,6 +19,7 @@ export const state = {
   appVersion: null,
   appUpdate: null,
   vndbAccount: null,
+  aiTranslate: null,
   listeners: new Set(),
 };
 
@@ -161,13 +162,14 @@ export async function saveSettings(patch) {
 }
 
 export async function bootstrapState() {
-  const [settingsRes, playedRes, favRes, enumsRes, verRes, vndbAccRes] = await Promise.allSettled([
+  const [settingsRes, playedRes, favRes, enumsRes, verRes, vndbAccRes, aiTransRes] = await Promise.allSettled([
     api.get('/api/desktop/settings'),
     api.get('/api/played'),
     api.get('/api/favorites'),
     api.get('/api/enums'),
     api.get('/api/app/version'),
     api.get('/api/vndb/account'),
+    api.get('/api/ai-translate/config'),
   ]);
   if (settingsRes.status === 'fulfilled' && settingsRes.value) {
     Object.assign(state.settings, settingsRes.value);
@@ -190,8 +192,19 @@ export async function bootstrapState() {
   if (vndbAccRes.status === 'fulfilled' && vndbAccRes.value) {
     state.vndbAccount = vndbAccRes.value;
   }
+  if (aiTransRes.status === 'fulfilled' && aiTransRes.value) {
+    state.aiTranslate = aiTransRes.value;
+  }
   state.desktopMode = desktopHost.available;
   emitState();
+}
+
+export async function refreshAiTranslate() {
+  try {
+    state.aiTranslate = await api.get('/api/ai-translate/config');
+    emitState();
+  } catch { /* ignore */ }
+  return state.aiTranslate;
 }
 
 export async function refreshVndbAccount() {

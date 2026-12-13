@@ -2,7 +2,7 @@
  * 个人典藏与资料库视图：游玩档案、收藏夹、个性化推荐、标签/制作方/角色/发售/属性、整套备份迁移、偏好设置。
  */
 
-import { api, state, desktopHost, hydrateImages, refreshPersonalMaps, refreshVndbAccount, saveSettings, applyTheme, checkAppUpdate, performAppUpdate } from './api.js';
+import { api, state, desktopHost, hydrateImages, refreshPersonalMaps, refreshVndbAccount, refreshAiTranslate, saveSettings, applyTheme, checkAppUpdate, performAppUpdate } from './api.js';
 import {
   esc, fmtRating, ratingTier, vnTitle, posterCard, listRowCard, wireCardContainer,
   renderVndbText, toast, openPlayedModal, openQuickAddPlayedModal, openFavoriteNoteModal, openVndbImportModal, openLightbox,
@@ -1306,7 +1306,11 @@ export async function renderSettings(app) {
           </div>
           <div class="kv-item">
             <span class="kv-k">阅读翻译引擎</span>
-            <span class="kv-v">译文缓存 ${health.translator?.cacheSize ?? 0} 条 · 排队中 ${health.translator?.pendingQueue ?? 0} 条</span>
+            <span class="kv-v">
+              当前引擎：<strong>${health.translator?.aiActive ? `外部 AI (${esc(health.translator.aiModel || health.translator.aiProtocol)})` : '内置原生翻译（彩云/MyMemory/有道）'}</strong>
+              · 译文缓存 ${health.translator?.cacheSize ?? 0} 条 · 排队中 ${health.translator?.pendingQueue ?? 0} 条
+              · <a href="#/ai-translate" style="color:var(--accent)">配置 AI 翻译 →</a>
+            </span>
           </div>
         </div>
       </div>
@@ -1985,6 +1989,328 @@ export async function renderVndbSync(app) {
       await refreshVndbAccount();
       toast('已解除 VNDB 账号绑定', 'info');
       renderVndbSync(app);
+    } catch (err) { toast(err.message, 'err'); }
+  });
+}
+
+/* ==========================================================================
+   8. 外部 AI 翻译接入专页 (#/ai-translate)
+   ========================================================================== */
+export async function renderAiTranslate(app) {
+  desktopHost.setTitle('AI 翻译接入', app);
+  const cfg = await api.get('/api/ai-translate/config').catch(() => state.aiTranslate || {
+    enabled: false, active: false, protocol: 'openai', baseUrl: '', model: '', presets: [],
+  });
+  if (cfg) state.aiTranslate = cfg;
+  const presets = Array.isArray(cfg.presets) ? cfg.presets : [];
+  let selectedPresetId = cfg.presetId || 'deepseek';
+
+  const SAMPLE_EN = 'In a quiet coastal town where time seems to stand still, a chance encounter under the cherry blossoms changes their fate forever.';
+  const SAMPLE_JA = '季節外れの桜が舞う海辺の小さな町で、少年は不思議な記憶を持つ少女と出会い、止まっていた時間が再び動き出す。';
+
+  app.innerHTML = `
+    <div class="container" style="max-width:940px">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">AI 翻译接入</h2>
+          <div style="font-size:13px;color:var(--text-3);margin-top:4px">
+            接入外部大模型或专业翻译 API，获得更流畅的视觉小说简介/角色翻译；未接入、关闭开关或接口异常时，自动无缝回退使用内置原生翻译
+          </div>
+        </div>
+        <span class="chip ${cfg.active ? 'emerald' : 'active'}" id="aiStatusChip">
+          ${cfg.active ? `已启用外部 AI · ${esc(cfg.model || cfg.protocol)}` : '当前：内置原生翻译'}
+        </span>
+      </div>
+
+      <!-- 面板 1：总开关 & 服务商快捷模板 -->
+      <div class="panel">
+        <div class="switch-row" style="padding-top:0;margin-bottom:14px">
+          <div>
+            <div style="font-weight:700;font-size:15px">优先使用外部 AI 翻译</div>
+            <div style="font-size:12.5px;color:var(--text-3);margin-top:2px">
+              关闭时完全使用内置免费原生翻译（彩云小译 → MyMemory → 有道翻译）；开启后优先调用下方 AI 接口，若接口超时或出错仍会自动回退原生翻译，绝不卡死页面
+            </div>
+          </div>
+          <label class="switch"><input type="checkbox" id="aiEnabled" ${cfg.enabled ? 'checked' : ''} /><span class="slider"></span></label>
+        </div>
+
+        <div style="font-size:12.5px;font-weight:700;color:var(--text-2);margin-bottom:8px">一键填入常用服务商模板（兼容绝大多数 AI 与中转站）：</div>
+        <div id="aiPresetGrid" style="display:flex;flex-wrap:wrap;gap:7px">
+          ${presets.map((p) => `
+            <button type="button" class="btn btn-sm ${selectedPresetId === p.id ? 'btn-primary' : ''}" data-preset-id="${esc(p.id)}" title="${esc(p.note || '')}">
+              ${esc(p.name)}
+            </button>`).join('')}
+        </div>
+        <div id="aiPresetNote" style="font-size:12px;color:var(--text-3);margin-top:8px">
+          ${esc(presets.find((p) => p.id === selectedPresetId)?.note || '支持 OpenAI 兼容、Anthropic Claude、Google Gemini、DeepL 以及本地 Ollama / LM Studio')}
+        </div>
+      </div>
+
+      <!-- 面板 2：接口参数配置 -->
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h3 class="panel-title">接口参数配置</h3>
+            <div style="font-size:12.5px;color:var(--text-3);margin-top:2px">API Key 严格仅保存在本机 <code>user-data</code> 目录，绝不上传第三方，也绝不回传前端明文</div>
+          </div>
+          ${cfg.hasKey ? `<span class="chip emerald">已存 Key ${esc(cfg.apiKeyMasked || '')}</span>` : '<span class="chip">未存 API Key</span>'}
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:12px">
+          <div class="field" style="margin:0">
+            <label>接口协议</label>
+            <select id="aiProtocol" class="select">
+              <option value="openai" ${cfg.protocol === 'openai' ? 'selected' : ''}>OpenAI 兼容（DeepSeek/硅基/GPT/Qwen/GLM/Ollama/中转站）</option>
+              <option value="anthropic" ${cfg.protocol === 'anthropic' ? 'selected' : ''}>Anthropic Claude（Messages API）</option>
+              <option value="gemini" ${cfg.protocol === 'gemini' ? 'selected' : ''}>Google Gemini（原生 GenerateContent API）</option>
+              <option value="deepl" ${cfg.protocol === 'deepl' ? 'selected' : ''}>DeepL API（Free / Pro / DeepLX）</option>
+            </select>
+          </div>
+          <div class="field" style="margin:0">
+            <label>API 地址（Base URL，自动补全路径）</label>
+            <input type="text" id="aiBaseUrl" class="input" value="${esc(cfg.baseUrl || '')}" placeholder="例如 https://api.deepseek.com/v1" />
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:12px">
+          <div class="field" style="margin:0">
+            <label>API Key（本地 Ollama / LM Studio 可留空）</label>
+            <div style="display:flex;gap:6px">
+              <input type="password" id="aiApiKey" class="input" style="flex:1" placeholder="${cfg.hasKey ? `已保存 ${esc(cfg.apiKeyMasked || '')}（留空保持不变）` : '粘贴你的 API Key…'}" autocomplete="off" />
+              ${cfg.hasKey ? '<button type="button" class="btn btn-sm" id="aiClearKeyBtn" title="清空已保存的 API Key">清空</button>' : ''}
+            </div>
+          </div>
+          <div class="field" id="aiModelField" style="margin:0;${cfg.protocol === 'deepl' ? 'display:none' : ''}">
+            <label>模型名称（Model）</label>
+            <div style="display:flex;gap:6px">
+              <input type="text" id="aiModel" class="input" list="aiModelDatalist" style="flex:1" value="${esc(cfg.model || '')}" placeholder="例如 deepseek-chat / gpt-4o-mini / gemini-2.5-flash" />
+              <datalist id="aiModelDatalist"></datalist>
+              <button type="button" class="btn btn-sm" id="aiFetchModelsBtn" title="从接口拉取可用模型列表">拉取模型</button>
+            </div>
+          </div>
+        </div>
+
+        <details style="margin-bottom:14px;padding:10px 12px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border)">
+          <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:var(--text-2)">高级选项：自定义翻译提示词（Prompt）、温度与超时</summary>
+          <div style="margin-top:12px;display:flex;flex-direction:column;gap:10px">
+            <div class="field" style="margin:0">
+              <label>自定义系统提示词（留空则使用内置视觉小说专业本地化提示词）</label>
+              <textarea id="aiPrompt" class="textarea" rows="4" placeholder="${esc(cfg.defaultSystemPrompt || '')}">${esc(cfg.systemPrompt || '')}</textarea>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">
+              <div class="field" style="margin:0">
+                <label>温度 Temperature（0.0 ~ 1.2，翻译推荐 0.1 ~ 0.3）</label>
+                <input type="number" id="aiTemp" class="input" min="0" max="1.2" step="0.1" value="${esc(cfg.temperature ?? 0.2)}" />
+              </div>
+              <div class="field" style="margin:0">
+                <label>单次超时时间（毫秒，5000 ~ 60000）</label>
+                <input type="number" id="aiTimeout" class="input" min="5000" max="60000" step="1000" value="${esc(cfg.timeoutMs ?? 22000)}" />
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+          <button type="button" class="btn btn-primary" id="aiSaveBtn">保存配置</button>
+          <button type="button" class="btn accent-soft" id="aiQuickTestBtn">测试连通性</button>
+          <button type="button" class="btn" id="aiClearCacheBtn">清空翻译缓存（用当前引擎重翻）</button>
+          <button type="button" class="btn btn-danger" id="aiResetBtn" style="margin-left:auto">重置为原生翻译</button>
+        </div>
+        <div id="aiFormMsg" style="font-size:12.5px;color:var(--text-2);margin-top:10px">
+          ${cfg.endpointPreview ? `实际请求地址：<code>${esc(cfg.endpointPreview)}</code>` : '未配置时默认使用内置原生翻译（彩云小译 / MyMemory / 有道翻译）'}
+          ${cfg.stats?.ok ? ` · 已成功调用 ${cfg.stats.ok} 次${cfg.stats.lastLatencyMs ? `（最近耗时 ${cfg.stats.lastLatencyMs} ms）` : ''}` : ''}
+        </div>
+      </div>
+
+      <!-- 面板 3：实时翻译试翻沙盒 -->
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h3 class="panel-title">实时翻译试翻</h3>
+            <div style="font-size:12.5px;color:var(--text-3);margin-top:2px">保存前也可以直接用上方表单里的参数试翻一段英文或日文简介，确认翻译质量与响应速度</div>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button type="button" class="btn btn-sm" id="aiSampleEnBtn">英文示例</button>
+            <button type="button" class="btn btn-sm" id="aiSampleJaBtn">日文示例</button>
+          </div>
+        </div>
+        <textarea id="aiSampleInput" class="textarea" rows="3" style="margin-bottom:10px">${esc(SAMPLE_EN)}</textarea>
+        <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px">
+          <button type="button" class="btn btn-primary" id="aiRunSampleBtn">使用上方配置立即试翻</button>
+          <span id="aiSampleMeta" style="font-size:12.5px;color:var(--text-3)"></span>
+        </div>
+        <div id="aiSampleOutput" style="padding:12px 14px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border);font-size:13.5px;line-height:1.7;color:var(--text-2);min-height:54px">
+          点击「使用上方配置立即试翻」查看实际 AI 译文效果…
+        </div>
+      </div>
+    </div>`;
+
+  const enabledEl = app.querySelector('#aiEnabled');
+  const protocolEl = app.querySelector('#aiProtocol');
+  const baseUrlEl = app.querySelector('#aiBaseUrl');
+  const apiKeyEl = app.querySelector('#aiApiKey');
+  const modelEl = app.querySelector('#aiModel');
+  const modelFieldEl = app.querySelector('#aiModelField');
+  const modelDatalist = app.querySelector('#aiModelDatalist');
+  const promptEl = app.querySelector('#aiPrompt');
+  const tempEl = app.querySelector('#aiTemp');
+  const timeoutEl = app.querySelector('#aiTimeout');
+  const formMsgEl = app.querySelector('#aiFormMsg');
+  const presetNoteEl = app.querySelector('#aiPresetNote');
+  let clearKeyFlag = false;
+
+  const syncProtocolUi = () => {
+    const p = protocolEl.value;
+    if (modelFieldEl) modelFieldEl.style.display = p === 'deepl' ? 'none' : '';
+    const fetchBtn = app.querySelector('#aiFetchModelsBtn');
+    if (fetchBtn) fetchBtn.style.display = (p === 'openai' || p === 'gemini') ? '' : 'none';
+  };
+  syncProtocolUi();
+  protocolEl?.addEventListener('change', syncProtocolUi);
+
+  const collectForm = () => ({
+    enabled: Boolean(enabledEl?.checked),
+    presetId: selectedPresetId,
+    protocol: protocolEl?.value || 'openai',
+    baseUrl: (baseUrlEl?.value || '').trim(),
+    model: (modelEl?.value || '').trim(),
+    apiKey: (apiKeyEl?.value || '').trim(),
+    clearKey: clearKeyFlag,
+    systemPrompt: (promptEl?.value || '').trim(),
+    temperature: Number(tempEl?.value || 0.2),
+    timeoutMs: Number(timeoutEl?.value || 22000),
+  });
+
+  app.querySelectorAll('#aiPresetGrid [data-preset-id]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.presetId;
+      const p = presets.find((x) => x.id === id);
+      if (!p) return;
+      selectedPresetId = p.id;
+      app.querySelectorAll('#aiPresetGrid [data-preset-id]').forEach((b) => b.classList.toggle('btn-primary', b.dataset.presetId === id));
+      protocolEl.value = p.protocol;
+      if (p.baseUrl) baseUrlEl.value = p.baseUrl;
+      if (p.model !== undefined) modelEl.value = p.model;
+      if (presetNoteEl) presetNoteEl.textContent = p.note || '';
+      syncProtocolUi();
+      toast(`已套用「${p.name}」模板，填好${p.needsKey ? ' API Key ' : '模型名'}即可保存或试翻`, 'info', 2800);
+    });
+  });
+
+  app.querySelector('#aiClearKeyBtn')?.addEventListener('click', () => {
+    clearKeyFlag = true;
+    apiKeyEl.value = '';
+    apiKeyEl.placeholder = '已标记清空 API Key，点击「保存配置」生效';
+    toast('已标记清空 API Key，点保存后生效', 'info');
+  });
+
+  // 顶栏开关快速切换（已有配置时直接生效）
+  enabledEl?.addEventListener('change', async () => {
+    const wantOn = enabledEl.checked;
+    if (!wantOn) {
+      try {
+        await api.post('/api/ai-translate/config', { enabled: false });
+        await refreshAiTranslate();
+        toast('已关闭外部 AI 翻译，当前已切回内置原生翻译', 'info');
+        renderAiTranslate(app);
+      } catch (err) { toast(err.message, 'err'); }
+    } else if (cfg.baseUrl && (cfg.hasKey || /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(cfg.baseUrl))) {
+      try {
+        await api.post('/api/ai-translate/config', collectForm());
+        await refreshAiTranslate();
+        toast('已开启外部 AI 翻译！', 'ok');
+        renderAiTranslate(app);
+      } catch (err) {
+        toast('请先补全下方配置再点击「保存配置」：' + err.message, 'info', 4000);
+      }
+    }
+  });
+
+  app.querySelector('#aiSaveBtn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const saved = await api.post('/api/ai-translate/config', collectForm());
+      clearKeyFlag = false;
+      await refreshAiTranslate();
+      toast(saved.active ? `保存成功！已启用外部 AI 翻译（${saved.model || saved.protocol}）` : '配置已保存（未开启开关，当前仍使用内置原生翻译）', 'ok', 4200);
+      renderAiTranslate(app);
+    } catch (err) {
+      formMsgEl.textContent = '保存失败：' + err.message;
+      formMsgEl.style.color = 'var(--rose)';
+      toast('保存失败：' + err.message, 'err', 4500);
+      btn.disabled = false;
+    }
+  });
+
+  app.querySelector('#aiFetchModelsBtn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '拉取中…';
+    try {
+      const r = await api.post('/api/ai-translate/models', { config: collectForm() });
+      modelDatalist.innerHTML = (r.models || []).map((m) => `<option value="${esc(m)}"></option>`).join('');
+      if (r.models?.length && !modelEl.value.trim()) modelEl.value = r.models[0];
+      toast(`拉取到 ${r.count} 个可用模型，可在模型输入框下拉选择`, 'ok', 3600);
+      modelEl.focus();
+    } catch (err) {
+      toast('拉取模型失败：' + err.message, 'err', 4500);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '拉取模型';
+    }
+  });
+
+  const runLiveTest = async (sampleText, triggerBtn) => {
+    const outEl = app.querySelector('#aiSampleOutput');
+    const metaEl = app.querySelector('#aiSampleMeta');
+    if (triggerBtn) triggerBtn.disabled = true;
+    if (metaEl) { metaEl.textContent = '正在请求 AI 接口翻译…'; metaEl.style.color = 'var(--text-2)'; }
+    if (outEl) { outEl.textContent = '正在等待外部 AI 返回译文…'; outEl.style.color = 'var(--text-3)'; }
+    try {
+      const r = await api.post('/api/ai-translate/test', { sampleText, config: collectForm() });
+      if (outEl) { outEl.textContent = r.translated; outEl.style.color = 'var(--text)'; }
+      if (metaEl) { metaEl.textContent = `测试成功！耗时 ${r.latencyMs} ms`; metaEl.style.color = 'var(--emerald)'; }
+      toast(`AI 翻译接口连通正常（耗时 ${r.latencyMs} ms）`, 'ok', 3600);
+    } catch (err) {
+      if (outEl) { outEl.textContent = '调用失败：' + err.message; outEl.style.color = 'var(--rose)'; }
+      if (metaEl) { metaEl.textContent = '测试失败'; metaEl.style.color = 'var(--rose)'; }
+      toast('AI 翻译测试失败：' + err.message, 'err', 5000);
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  };
+
+  app.querySelector('#aiQuickTestBtn')?.addEventListener('click', (e) => {
+    runLiveTest(app.querySelector('#aiSampleInput')?.value || SAMPLE_EN, e.currentTarget);
+  });
+  app.querySelector('#aiRunSampleBtn')?.addEventListener('click', (e) => {
+    runLiveTest(app.querySelector('#aiSampleInput')?.value || SAMPLE_EN, e.currentTarget);
+  });
+  app.querySelector('#aiSampleEnBtn')?.addEventListener('click', () => {
+    const inp = app.querySelector('#aiSampleInput');
+    if (inp) inp.value = SAMPLE_EN;
+  });
+  app.querySelector('#aiSampleJaBtn')?.addEventListener('click', () => {
+    const inp = app.querySelector('#aiSampleInput');
+    if (inp) inp.value = SAMPLE_JA;
+  });
+
+  app.querySelector('#aiClearCacheBtn')?.addEventListener('click', async () => {
+    if (!confirm('确认清空本地已缓存的简介/标签译文吗？清空后再次打开作品详情页，会使用当前选中的翻译引擎重新翻译（不影响个人游玩档案与收藏）。')) return;
+    try {
+      const r = await api.post('/api/ai-translate/clear-cache', {});
+      toast(`已清空 ${r.cleared} 条历史翻译缓存，重新打开作品详情即可体验新引擎翻译！`, 'ok', 4200);
+    } catch (err) { toast(err.message, 'err'); }
+  });
+
+  app.querySelector('#aiResetBtn')?.addEventListener('click', async () => {
+    if (!confirm('确认清除外部 AI 翻译配置与本机 API Key，并恢复为默认内置原生翻译吗？')) return;
+    try {
+      await api.post('/api/ai-translate/config', { reset: true });
+      await refreshAiTranslate();
+      toast('已重置为内置原生翻译', 'info');
+      renderAiTranslate(app);
     } catch (err) { toast(err.message, 'err'); }
   });
 }

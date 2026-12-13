@@ -137,6 +137,18 @@ export class Translator {
     }
   }
 
+  clearCache() {
+    const prevSize = this.cache.size;
+    this.cache.clear();
+    this.failUntil.clear();
+    this.blockedUntil = {};
+    this.dirty = false;
+    if (this.cacheFile) {
+      try { if (fs.existsSync(this.cacheFile)) fs.unlinkSync(this.cacheFile); } catch { /* ignore */ }
+    }
+    return prevSize;
+  }
+
   flush() {
     if (!this.dirty || !this.cacheFile) return false;
     try {
@@ -448,7 +460,8 @@ export class Translator {
 
   /** 把这些片段翻成中文，返回与输入等长的数组；全失败时原样返回。 */
   async #translateBatch(pieces, from) {
-    for (const [name, raw] of this.providers) {
+    for (const [name, raw, enabledFn] of this.providers) {
+      if (typeof enabledFn === 'function' && !enabledFn()) continue;
       try {
         // 节流必须由各服务商函数自己负责（彩云整批一次、MyMemory/有道逐条一次）。
         // 这里绝不能再包一层 #throttled：同名 queue 链会让外层等内层、内层又排在外层
@@ -471,7 +484,8 @@ export class Translator {
 
     const single = pieces.slice();
     await Translator.pool(pieces, 1, async (piece, i) => {
-      for (const [name, raw] of this.providers) {
+      for (const [name, raw, enabledFn] of this.providers) {
+        if (typeof enabledFn === 'function' && !enabledFn()) continue;
         try {
           const v = await raw([piece], from);
           const text = Array.isArray(v) ? v[0] : v;
