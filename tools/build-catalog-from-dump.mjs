@@ -83,6 +83,17 @@ function formatVndbDate(raw) {
   return null;
 }
 
+function parseVndbDate(raw) {
+  const formatted = formatVndbDate(raw);
+  if (!formatted) return null;
+  const parts = formatted.split('-');
+  const y = Number(parts[0]);
+  const m = parts[1] ? Number(parts[1]) : 99;
+  const d = parts[2] ? Number(parts[2]) : 99;
+  if (!Number.isFinite(y) || y < 1970 || y > 2100) return null;
+  return { formatted, sortKey: y * 10000 + m * 100 + d };
+}
+
 function coverUrl(imgId) {
   if (!imgId) return null;
   const m = /^(?:cv)?(\d+)$/.exec(String(imgId).trim());
@@ -132,7 +143,17 @@ await readTable('producers', (raw, idx) => {
 });
 console.log(`[build-catalog] Loaded ${producersMap.size} producers`);
 
-// 3. releases_producers (developers only) -> releases_vn -> vnDevelopers
+// 3. releases (earliest release date) + releases_producers (developers only) -> releases_vn -> vnDevelopers & vnReleased
+const releaseDates = new Map(); // rid -> { formatted, sortKey }
+if (fs.existsSync(path.join(dbDir, 'releases'))) {
+  await readTable('releases', (raw, idx) => {
+    const rid = get(raw, idx, 'id');
+    const parsed = parseVndbDate(get(raw, idx, 'released'));
+    if (rid && parsed) releaseDates.set(rid, parsed);
+  });
+  console.log(`[build-catalog] Loaded release dates for ${releaseDates.size} releases`);
+}
+
 const releaseDevs = new Map();
 await readTable('releases_producers', (raw, idx) => {
   const dev = get(raw, idx, 'developer');
@@ -147,20 +168,32 @@ await readTable('releases_producers', (raw, idx) => {
 });
 
 const vnDevs = new Map();
+const vnReleased = new Map();      // vid -> { formatted, sortKey } (non-trial preferred)
+const vnReleasedTrial = new Map(); // vid -> { formatted, sortKey } (fallback if only trial)
 await readTable('releases_vn', (raw, idx) => {
   const rid = get(raw, idx, 'id') || get(raw, idx, 'rid');
   const vid = get(raw, idx, 'vid');
+  if (!rid || !vid) return;
   const devs = releaseDevs.get(rid);
-  if (!vid || !devs) return;
-  let set = vnDevs.get(vid);
-  if (!set) { set = new Set(); vnDevs.set(vid, set); }
-  for (const d of devs) {
-    if (set.size < 8) set.add(d);
+  if (devs) {
+    let set = vnDevs.get(vid);
+    if (!set) { set = new Set(); vnDevs.set(vid, set); }
+    for (const d of devs) {
+      if (set.size < 8) set.add(d);
+    }
+  }
+  const dt = releaseDates.get(rid);
+  if (dt) {
+    const rtype = (get(raw, idx, 'rtype') || '').toLowerCase();
+    const targetMap = rtype === 'trial' ? vnReleasedTrial : vnReleased;
+    const prev = targetMap.get(vid);
+    if (!prev || dt.sortKey < prev.sortKey) targetMap.set(vid, dt);
   }
 });
 releaseDevs.clear();
+releaseDates.clear();
 producersMap.clear();
-console.log(`[build-catalog] Mapped developers for ${vnDevs.size} VNs`);
+console.log(`[build-catalog] Mapped developers for ${vnDevs.size} VNs, release dates for ${vnReleased.size} VNs`);
 
 // 4. vn_titles
 const vnTitles = new Map();
@@ -241,7 +274,10 @@ await readTable('vn', (raw, idx) => {
   const zhOther = titles.filter((x) => /^zh(?!-Hans)/i.test(x.lang)).map((x) => x.title);
   const zh = [...new Set([...zhHans, ...zhOther])];
 
-  const rel = formatVndbDate(get(raw, idx, 'c_released') ?? get(raw, idx, 'released'));
+  const rel = formatVndbDate(get(raw, idx, 'c_released') ?? get(raw, idx, 'released'))
+    || vnReleased.get(id)?.formatted
+    || vnReleasedTrial.get(id)?.formatted
+    || null;
   const lenPair = vnLengthSum.get(id);
   const lenMin = lenPair ? Math.round(lenPair[0] / lenPair[1]) : null;
   const r = normalizeRating(get(raw, idx, 'c_rating') ?? get(raw, idx, 'rating'));

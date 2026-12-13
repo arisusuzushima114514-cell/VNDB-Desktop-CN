@@ -37,7 +37,7 @@ jobs:
           tar --use-compress-program=unzstd -xf "$RUNNER_TEMP/vndb-db-latest.tar.zst" -C "$RUNNER_TEMP/vndb-dump"
           rm -f "$RUNNER_TEMP/vndb-db-latest.tar.zst"
           echo "=== Extracted db headers ==="
-          for h in vn vn_titles vn_length_votes tags tags_vn producers releases_producers releases_vn; do
+          for h in vn vn_titles vn_length_votes tags tags_vn producers releases releases_producers releases_vn; do
             if [ -f "$RUNNER_TEMP/vndb-dump/db/${h}.header" ]; then
               printf "%-20s : %s\n" "$h" "$(cat "$RUNNER_TEMP/vndb-dump/db/${h}.header")"
             fi
