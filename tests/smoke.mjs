@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -14,6 +15,7 @@ const { LoginRateLimiter } = await import(pathToFileURL(path.join(SERVICE, 'src'
 const { recommendationBatch } = await import(pathToFileURL(path.join(SERVICE, 'src', 'recommend.js')).href);
 const { browseRows } = await import(pathToFileURL(path.join(SERVICE, 'src', 'browse.js')).href);
 const { compareSemver, isSafeBundlePath } = await import(pathToFileURL(path.join(SERVICE, 'src', 'app-updater.mjs')).href);
+const { localScoreToVndbVote, vndbVoteToLocalScore } = await import(pathToFileURL(path.join(SERVICE, 'src', 'vndb-ulist.mjs')).href);
 
 const baseTmp = process.env.SMOKE_TMP_DIR || os.tmpdir();
 const tmpDir = fs.mkdtempSync(path.join(baseTmp, 'vndb-desktop-test-'));
@@ -87,7 +89,60 @@ try {
   assert.equal(isSafeBundlePath('user-data/played.json'), false);
   assert.equal(isSafeBundlePath('../VNDB-WPF.exe'), false);
   assert.equal(isSafeBundlePath('data/catalog.jsonl'), false);
-  console.log('[PASS] browse releasedMax & app-updater path/semver guards');
+  assert.equal(localScoreToVndbVote(9.5), 95);
+  assert.equal(localScoreToVndbVote(0.5), 10);
+  assert.equal(localScoreToVndbVote(null), null);
+  assert.equal(vndbVoteToLocalScore(85), 8.5);
+  console.log('[PASS] browse releasedMax, app-updater guards & VNDB vote conversion');
+
+  // 3c. Mock VNDB Kana API server for testing account binding, Ulist import & PATCH score writeback
+  let patchedUlist = null;
+  const mockKana = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const bodyStr = Buffer.concat(chunks).toString('utf8');
+      if (req.method === 'GET' && u.pathname === '/authinfo') {
+        if (req.headers.authorization !== 'Token test-token-1234567890') {
+          res.writeHead(401).end('Invalid token');
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: 'u99', username: 'TestPlayer', permissions: ['listread', 'listwrite'] }));
+        return;
+      }
+      if (req.method === 'GET' && u.pathname === '/user') {
+        const q = u.searchParams.get('q') || '';
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ [q]: { id: 'u99', username: 'TestPlayer' } }));
+        return;
+      }
+      if (req.method === 'POST' && u.pathname === '/ulist') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          more: false,
+          results: [
+            { id: 'v2002', vote: 95, voted: 1700000000, finished: '2024-01-02', notes: 'Masterpiece', labels: [{ id: 2, label: 'Finished' }, { id: 7, label: 'Voted' }], vn: { title: 'STEINS;GATE', released: '2009-10-15', rating: 90.2, votecount: 17000, image: { url: 'https://t.vndb.org/cv/92/46492.jpg' } } },
+            { id: 'v11', vote: null, voted: null, finished: null, notes: 'Want to play', labels: [{ id: 5, label: 'Wishlist' }], vn: { title: 'Fate/stay night', released: '2004-01-30', rating: 86.1, votecount: 15000, image: null } },
+          ],
+        }));
+        return;
+      }
+      if (req.method === 'PATCH' && u.pathname.startsWith('/ulist/')) {
+        if (req.headers.authorization !== 'Token test-token-1234567890') {
+          res.writeHead(401).end('Invalid token');
+          return;
+        }
+        patchedUlist = { path: u.pathname, body: JSON.parse(bodyStr || '{}') };
+        res.writeHead(204).end();
+        return;
+      }
+      res.writeHead(404).end('not found');
+    });
+  });
+  await new Promise((r) => mockKana.listen(0, '127.0.0.1', r));
+  const mockKanaBase = `http://127.0.0.1:${mockKana.address().port}`;
 
   // 4. Bridge + Server integration test
   const password = crypto.randomBytes(32).toString('hex');
@@ -97,6 +152,7 @@ try {
       ...process.env,
       VNDB_DATA_DIR: dataDir,
       VNDB_MEDIA_CACHE_DIR: mediaDir,
+      VNDB_KANA_BASE: mockKanaBase,
       SITE_PASSWORD: password,
       VNDB_WPF_OWNED_BRIDGE: '1',
     },
@@ -181,9 +237,52 @@ try {
   assert.equal(fav2.count, 2);
   console.log('[PASS] home, malformed URL guard, media SSRF guard, favorites import');
 
+  // 5. VNDB account binding, Ulist preview/import & optional score writeback
+  const acc0 = await (await fetch(`${base}/api/vndb/account`, { headers: { Cookie: cookie } })).json();
+  assert.equal(acc0.connected, false);
+  const acc1 = await (await fetch(`${base}/api/vndb/account`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ token: 'test-token-1234567890' }),
+  })).json();
+  assert.equal(acc1.connected, true);
+  assert.equal(acc1.username, 'TestPlayer');
+  assert.equal(acc1.canWrite, true);
+  assert.ok(!('token' in acc1), 'must never leak raw VNDB token');
+
+  const prev = await (await fetch(`${base}/api/vndb/ulist/preview`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ user: 'TestPlayer' }),
+  })).json();
+  assert.equal(prev.counts.total, 2);
+  assert.equal(prev.counts.finished, 1);
+  assert.equal(prev.counts.wishlist, 1);
+
+  const imp = await (await fetch(`${base}/api/vndb/ulist/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ syncId: prev.syncId, includeFinished: true, includeVoted: true, includeWishlist: true }),
+  })).json();
+  assert.equal(imp.playedAdded, 1);
+  assert.equal(imp.favAdded, 1);
+
+  const updSync = await (await fetch(`${base}/api/played/update`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ vn: 'v2002', score: 9.8, comments: ['Great!'], syncVndb: true }),
+  })).json();
+  assert.equal(updSync.ok, true);
+  assert.equal(updSync.vndbSync.ok, true);
+  assert.equal(patchedUlist?.path, '/ulist/v2002');
+  assert.equal(patchedUlist?.body?.vote, 98);
+  assert.equal(patchedUlist?.body?.notes, 'Great!');
+  console.log('[PASS] VNDB account bind, Ulist import & optional PATCH score writeback');
+
   const exitPromise = new Promise((resolve) => bridge.once('exit', (code) => resolve(code)));
   bridge.stdin.write('stop\n');
   assert.equal(await exitPromise, 0);
+  mockKana.close();
   console.log('[PASS] clean shutdown');
   console.log('\nALL SMOKE TESTS PASSED!');
 } finally {

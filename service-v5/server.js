@@ -19,6 +19,7 @@ import { ArchiveTransfer, readTransferBody } from './src/archive-transfer.mjs';
 import { AppUpdater } from './src/app-updater.mjs';
 import { CatalogUpdater } from './src/catalog-updater.mjs';
 import { MediaProxy } from './src/media-proxy.mjs';
+import { VndbUlistSync } from './src/vndb-ulist.mjs';
 import { NativeKana } from './src/reading-kana.mjs';
 import { Translator } from './src/translate.js';
 import { ReadingLocalizer } from './src/reading-localize.mjs';
@@ -152,6 +153,7 @@ const appUpdater = new AppUpdater({
   serviceRoot: ROOT,
   canHotRestart: DESKTOP_MODE && typeof process.send === 'function',
 });
+const vndbSync = new VndbUlistSync({ dataDir: DATA });
 const PORT = Number(process.env.PORT ?? 8787);
 if (DESKTOP_MODE && (!DESKTOP_LAUNCH_NONCE || !/^[a-f0-9]{64}$/i.test(DESKTOP_LAUNCH_NONCE))) {
   console.error('[启动失败] 桌面启动握手凭据无效'); process.exit(1);
@@ -1215,10 +1217,26 @@ const routes = {
     }
     const clean = validatePlayedPatch(patch);
     const file = playedFile();
+
+    const maybeSyncVndb = async (savedRec) => {
+      if (b.syncVndb !== true) return null;
+      try {
+        return await vndbSync.syncScoreToVndb({
+          vn,
+          score: savedRec.score ?? null,
+          date: savedRec.date ?? null,
+          comments: savedRec.comments,
+        });
+      } catch (err) {
+        return { ok: false, error: err.message || '同步到 VNDB 失败' };
+      }
+    };
+
     if (loadPlayed(file).records.some(r => r.vn === vn)) {
       const result = updatePlayed(file,vn,clean);
       if (result.updated) reco = null;
-      return {ok:true,created:false,updated:result.updated,record:result.record,stats:result.doc.stats,count:result.doc.records.length};
+      const syncRes = await maybeSyncVndb(result.record);
+      return {ok:true,created:false,updated:result.updated,record:result.record,stats:result.doc.stats,count:result.doc.records.length, ...(syncRes ? { vndbSync: syncRes } : {})};
     }
 
     // 记录里的展示字段从 VNDB 重新取一次，别信前端传来的（可能过时/被改）
@@ -1256,15 +1274,150 @@ const routes = {
 
     const { doc, record, created } = upsertPlayed(playedFile(), rec);
     reco = null; // 下次 /api/recommend 重新装配画像
-    return { ok: true, created, inCatalog, record, stats: doc.stats, count: doc.records.length };
+    const syncRes = await maybeSyncVndb(record);
+    return { ok: true, created, inCatalog, record, stats: doc.stats, count: doc.records.length, ...(syncRes ? { vndbSync: syncRes } : {}) };
   },
 
   /** 显式局部编辑：缺省保留，null/[]才清空；不访问VNDB、不创建记录。 */
   'POST /api/played/update': async (ctx) => {
-    const { vn, ...patch } = ctx.body || {};
+    const { vn, syncVndb, ...patch } = ctx.body || {};
     const result = updatePlayed(playedFile(), vn, patch);
     if (result.updated) reco = null;
-    return {ok:true,created:false,updated:result.updated,record:result.record,stats:result.doc.stats,count:result.doc.records.length};
+    let vndbSyncRes = null;
+    if (syncVndb === true) {
+      try {
+        vndbSyncRes = await vndbSync.syncScoreToVndb({
+          vn,
+          score: result.record.score ?? null,
+          date: result.record.date ?? null,
+          comments: result.record.comments,
+        });
+      } catch (err) {
+        vndbSyncRes = { ok: false, error: err.message || '同步到 VNDB 失败' };
+      }
+    }
+    return {ok:true,created:false,updated:result.updated,record:result.record,stats:result.doc.stats,count:result.doc.records.length, ...(vndbSyncRes ? { vndbSync: vndbSyncRes } : {})};
+  },
+
+  /* ---------------------------------------------------------- VNDB 官网账号与 Ulist 同步 */
+  'GET /api/vndb/account': async () => vndbSync.getAccountStatus(),
+  'POST /api/vndb/account': async (ctx) => vndbSync.configureAccount(ctx.body || {}),
+  'POST /api/vndb/ulist/preview': async (ctx) => {
+    catalogIndex ||= new Map(catalog().map((r) => [r.id, r]));
+    return vndbSync.fetchUlist(ctx.body?.user, { catalogIndex });
+  },
+  'POST /api/vndb/ulist/import': async (ctx) => {
+    const b = ctx.body || {};
+    catalogIndex ||= new Map(catalog().map((r) => [r.id, r]));
+    let cached = b.syncId ? vndbSync.getCachedFetch(b.syncId) : null;
+    if (!cached) {
+      const fetched = await vndbSync.fetchUlist(b.user, { catalogIndex });
+      cached = vndbSync.getCachedFetch(fetched.syncId);
+    }
+    const items = cached?.items || [];
+    if (!items.length) throw httpError(400, '该 VNDB 账号下没有可导入的作品条目');
+
+    const includeFinished = b.includeFinished !== false;
+    const includeVoted = b.includeVoted !== false;
+    const includePlaying = b.includePlaying === true;
+    const includeStalledDropped = b.includeStalledDropped === true;
+    const includeWishlist = b.includeWishlist !== false;
+    const overwriteExistingScore = b.overwriteExistingScore === true;
+
+    const pFile = playedFile();
+    const fFile = favoritesFile();
+    try { snapshot(pFile, { label: 'before-vndb-ulist-import' }); } catch { /* ignore */ }
+
+    const existingPlayed = new Map(loadPlayed(pFile).records.map((r) => [r.vn, r]));
+    const existingFav = new Set(loadFavorites(fFile).records.map((r) => r.vn));
+
+    let playedAdded = 0;
+    let playedUpdated = 0;
+    let playedSkipped = 0;
+    let favAdded = 0;
+    let favSkipped = 0;
+
+    for (const it of items) {
+      const wantPlayed = (includeFinished && it.isFinished)
+        || (includeVoted && it.hasVote)
+        || (includePlaying && it.isPlaying)
+        || (includeStalledDropped && it.isStalledOrDropped);
+
+      if (wantPlayed) {
+        const prev = existingPlayed.get(it.vn);
+        if (!prev) {
+          const rec = {
+            vn: it.vn,
+            title: it.title,
+            zhTitle: it.zhTitle,
+            zhTitles: it.zhTitle ? [{ lang: 'zh', title: it.zhTitle, official: false }] : [],
+            inputs: [it.title],
+            routes: [],
+            comments: it.notes ? [it.notes] : [],
+            rank: null,
+            released: it.released,
+            rating: it.rating,
+            votecount: it.votecount,
+            image: it.image,
+            align: { confidence: 'high', sim: 1, how: 'vndb-ulist', query: cached.user.username, rank: 0 },
+            score: it.score,
+            scoreAll: it.score == null ? [] : [it.score],
+            date: it.date,
+            source: 'vndb-ulist',
+          };
+          upsertPlayed(pFile, rec);
+          existingPlayed.set(it.vn, rec);
+          playedAdded++;
+        } else {
+          const patch = {};
+          if (it.score != null && (prev.score == null || overwriteExistingScore)) patch.score = it.score;
+          if (it.date && !prev.date) patch.date = it.date;
+          if (it.notes && (!prev.comments || !prev.comments.length)) patch.comments = [it.notes];
+          if (Object.keys(patch).length) {
+            updatePlayed(pFile, it.vn, patch);
+            playedUpdated++;
+          } else {
+            playedSkipped++;
+          }
+        }
+      }
+
+      if (includeWishlist && it.isWishlist) {
+        if (existingFav.has(it.vn)) {
+          favSkipped++;
+        } else {
+          addFavorite(fFile, {
+            vn: it.vn,
+            title: it.title,
+            zhTitle: it.zhTitle,
+            original: it.original,
+            image: it.image,
+            released: it.released,
+            rating: it.rating,
+            votecount: it.votecount,
+            developers: it.developers,
+            inCatalog: catalogIndex.has(it.vn),
+            note: it.notes ? it.notes.slice(0, 200) : '',
+          });
+          existingFav.add(it.vn);
+          favAdded++;
+        }
+      }
+    }
+
+    if (playedAdded || playedUpdated) reco = null;
+    logOperation(pFile, { op: 'vndb-ulist-import', user: cached.user.username, playedAdded, playedUpdated, favAdded });
+    return {
+      ok: true,
+      user: cached.user,
+      playedAdded,
+      playedUpdated,
+      playedSkipped,
+      favAdded,
+      favSkipped,
+      totalPlayed: loadPlayed(pFile).records.length,
+      totalFavorites: loadFavorites(fFile).records.length,
+    };
   },
 
   /** 删掉一条已玩记录。 */

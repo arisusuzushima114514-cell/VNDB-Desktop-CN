@@ -6,6 +6,7 @@ service-v5/data/played.log.jsonl
 service-v5/data/favorites.json
 service-v5/data/favorites.json.bak
 service-v5/data/desktop-settings.json
+service-v5/data/vndb-account.json
 service-v5/data/backups/
 service-v5/data/transfer-backups/
 service-v5/data/cache/

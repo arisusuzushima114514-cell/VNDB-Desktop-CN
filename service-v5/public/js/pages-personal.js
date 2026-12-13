@@ -2,10 +2,10 @@
  * 个人典藏与资料库视图：游玩档案、收藏夹、个性化推荐、标签/制作方/角色/发售/属性、整套备份迁移、偏好设置。
  */
 
-import { api, state, desktopHost, hydrateImages, refreshPersonalMaps, saveSettings, applyTheme, checkAppUpdate, performAppUpdate } from './api.js';
+import { api, state, desktopHost, hydrateImages, refreshPersonalMaps, refreshVndbAccount, saveSettings, applyTheme, checkAppUpdate, performAppUpdate } from './api.js';
 import {
   esc, fmtRating, ratingTier, vnTitle, posterCard, listRowCard, wireCardContainer,
-  renderVndbText, toast, openPlayedModal, openQuickAddPlayedModal, openFavoriteNoteModal, openLightbox,
+  renderVndbText, toast, openPlayedModal, openQuickAddPlayedModal, openFavoriteNoteModal, openVndbImportModal, openLightbox,
 } from './ui.js';
 
 function downloadText(filename, text, mime = 'application/json;charset=utf-8') {
@@ -189,6 +189,7 @@ export async function renderPlayed(app, { keepState = false } = {}) {
         <h2 class="section-title">游玩档案</h2>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn btn-primary" id="btnAddPlayed">+ 录入已玩</button>
+          <button class="btn accent-soft" id="btnImportVndbPlayed">从 VNDB 导入</button>
           <label class="btn" style="cursor:pointer">导入 JSON<input type="file" id="importPlayedFile" accept=".json" hidden /></label>
           <button class="btn" id="btnExportJson">导出 JSON</button>
           <button class="btn" id="btnExportCsv">导出 CSV</button>
@@ -273,6 +274,7 @@ export async function renderPlayed(app, { keepState = false } = {}) {
     });
   });
   app.querySelector('#btnAddPlayed').addEventListener('click', () => openQuickAddPlayedModal(() => renderPlayed(app, { keepState: true })));
+  app.querySelector('#btnImportVndbPlayed')?.addEventListener('click', () => openVndbImportModal(() => renderPlayed(app, { keepState: true })));
 
   app.querySelector('#btnExportJson').addEventListener('click', async () => {
     try {
@@ -431,6 +433,7 @@ export async function renderFavorites(app, { keepState = false } = {}) {
             <button type="button" class="${ui.favView === 'list' ? 'active' : ''}" data-fv="list">列表</button>
             <button type="button" class="${ui.favView === 'grid' ? 'active' : ''}" data-fv="grid">海报</button>
           </div>
+          <button class="btn accent-soft" id="btnImportVndbFav">从 VNDB 导入</button>
           <label class="btn btn-primary" style="cursor:pointer">导入收藏 JSON<input type="file" id="importFavFile" accept=".json" hidden /></label>
           <button class="btn" id="btnFavExport">导出收藏 JSON</button>
         </div>
@@ -456,6 +459,7 @@ export async function renderFavorites(app, { keepState = false } = {}) {
       draw(box);
     });
   });
+  app.querySelector('#btnImportVndbFav')?.addEventListener('click', () => openVndbImportModal(() => renderFavorites(app, { keepState: true })));
   app.querySelector('#btnFavExport').addEventListener('click', () => {
     downloadText(`vndb-favorites-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify({
       format: 'vndb-favorites-v1',
@@ -1103,12 +1107,14 @@ export async function renderTransfer(app) {
    ========================================================================== */
 export async function renderSettings(app) {
   desktopHost.setTitle('偏好设置', app);
-  const [health, catStatus, appVer] = await Promise.all([
+  const [health, catStatus, appVer, vndbAcc] = await Promise.all([
     api.get('/api/health').catch(() => ({})),
     api.get('/api/catalog/status').catch(() => null),
     api.get('/api/app/version').catch(() => state.appVersion),
+    api.get('/api/vndb/account').catch(() => state.vndbAccount),
   ]);
   if (appVer) state.appVersion = appVer;
+  if (vndbAcc) state.vndbAccount = vndbAcc;
   const upd = state.appUpdate || appVer?.lastCheck || null;
   const s = state.settings;
   const sourceLabel = (src) => {
@@ -1175,6 +1181,50 @@ export async function renderSettings(app) {
             <button type="button" class="${s.defaultScope === 'vndb' ? 'active' : ''}" data-sc="vndb">VNDB 实时</button>
           </div>
         </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h3 class="panel-title">VNDB 官网账号与列表同步（Ulist）</h3>
+            <div style="font-size:12.5px;color:var(--text-3);margin-top:2px">免 Token 可一键导入任意公开 VNDB 列表；绑定个人 API Token 后可在打分时选择同步写回 VNDB 官网</div>
+          </div>
+          <span class="chip ${vndbAcc?.connected ? 'emerald' : ''}">${vndbAcc?.connected ? `已绑定 ${esc(vndbAcc.username)}` : '未绑定 Token'}</span>
+        </div>
+
+        ${vndbAcc?.connected ? `
+          <div class="kv-list" style="margin-bottom:14px">
+            <div class="kv-item">
+              <span class="kv-k">已绑定官网账号</span>
+              <span class="kv-v">
+                <strong>${esc(vndbAcc.username)}</strong> (${esc(vndbAcc.userId)}) · Token <code>${esc(vndbAcc.tokenMasked || '')}</code>
+                ${vndbAcc.canRead ? '<span class="chip emerald" style="margin-left:6px">listread 读取</span>' : ''}
+                ${vndbAcc.canWrite ? '<span class="chip emerald" style="margin-left:4px">listwrite 写回评分</span>' : '<span class="chip gold" style="margin-left:4px">未开 listwrite 权限</span>'}
+              </span>
+            </div>
+          </div>
+          ${vndbAcc.canWrite ? `
+            <div class="switch-row" style="padding-top:4px;margin-bottom:12px">
+              <div>
+                <div style="font-weight:700">打分弹窗默认勾选「同步到 VNDB 官网」</div>
+                <div style="font-size:12.5px;color:var(--text-3)">开启后每次录入/修改评分默认勾选同步（保存前仍可单次取消勾选）</div>
+              </div>
+              <label class="switch"><input type="checkbox" id="setVndbDefaultSync" ${vndbAcc.defaultSyncScore !== false ? 'checked' : ''} /><span class="slider"></span></label>
+            </div>` : ''}
+          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+            <button type="button" class="btn btn-primary" id="btnSettingsVndbImport">一键导入官网列表…</button>
+            <button type="button" class="btn" id="btnVndbTokenPage">管理官网 Token ↗</button>
+            <button type="button" class="btn btn-danger" id="btnVndbDisconnect">解除绑定</button>
+          </div>` : `
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+            <input type="password" class="input" id="vndbTokenInput" placeholder="粘贴 VNDB API Token（在官网 Profile → Applications 生成，勾选 listread + listwrite）" style="flex:1;min-width:240px" autocomplete="off" />
+            <button type="button" class="btn btn-primary" id="btnVndbBind">验证并绑定</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+            <button type="button" class="btn accent-soft" id="btnSettingsVndbImport">免 Token 导入公开列表…</button>
+            <button type="button" class="btn" id="btnVndbTokenPage">前往 VNDB 生成 Token ↗</button>
+            <span id="vndbBindMsg" style="font-size:12.5px;color:var(--text-2)">Token 仅保存在本机 user-data 目录，绝不上传第三方</span>
+          </div>`}
       </div>
 
       <div class="panel">
@@ -1261,6 +1311,48 @@ export async function renderSettings(app) {
         </div>
       </div>
     </div>`;
+
+  app.querySelector('#btnSettingsVndbImport')?.addEventListener('click', () => openVndbImportModal(() => renderSettings(app)));
+  app.querySelector('#btnVndbTokenPage')?.addEventListener('click', () => {
+    desktopHost.openExternal(vndbAcc?.tokenPageUrl || 'https://vndb.org/u/tokens');
+  });
+  app.querySelector('#btnVndbBind')?.addEventListener('click', async (e) => {
+    const input = app.querySelector('#vndbTokenInput');
+    const msg = app.querySelector('#vndbBindMsg');
+    const token = (input?.value || '').trim();
+    if (!token) { toast('请先粘贴 VNDB API Token', 'err'); return; }
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    msg.textContent = '正在向 VNDB 官网验证 Token 权限…';
+    msg.style.color = 'var(--text-2)';
+    try {
+      const res = await api.post('/api/vndb/account', { token });
+      await refreshVndbAccount();
+      toast(`已成功绑定 VNDB 账号：${res.username} (${res.userId})`, 'ok', 4000);
+      renderSettings(app);
+    } catch (err) {
+      msg.textContent = '绑定失败：' + err.message;
+      msg.style.color = 'var(--rose)';
+      toast('绑定失败：' + err.message, 'err', 4500);
+      btn.disabled = false;
+    }
+  });
+  app.querySelector('#setVndbDefaultSync')?.addEventListener('change', async (e) => {
+    try {
+      await api.post('/api/vndb/account', { defaultSyncScore: e.target.checked });
+      await refreshVndbAccount();
+      toast(e.target.checked ? '已开启：打分时默认勾选同步到 VNDB 官网' : '已关闭：打分时默认仅保存在本地（可手动勾选同步）', 'ok');
+    } catch (err) { toast(err.message, 'err'); }
+  });
+  app.querySelector('#btnVndbDisconnect')?.addEventListener('click', async () => {
+    if (!confirm('确认解除 VNDB 官网账号绑定并删除本机保存的 Token 吗？（不会影响本地游玩档案）')) return;
+    try {
+      await api.post('/api/vndb/account', { disconnect: true });
+      await refreshVndbAccount();
+      toast('已解除 VNDB 账号绑定', 'info');
+      renderSettings(app);
+    } catch (err) { toast(err.message, 'err'); }
+  });
 
   const appMsg = app.querySelector('#appUpdateMsg');
   app.querySelector('#btnAppReleases')?.addEventListener('click', () => {

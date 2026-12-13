@@ -18,6 +18,7 @@ export const state = {
   enums: null,
   appVersion: null,
   appUpdate: null,
+  vndbAccount: null,
   listeners: new Set(),
 };
 
@@ -160,12 +161,13 @@ export async function saveSettings(patch) {
 }
 
 export async function bootstrapState() {
-  const [settingsRes, playedRes, favRes, enumsRes, verRes] = await Promise.allSettled([
+  const [settingsRes, playedRes, favRes, enumsRes, verRes, vndbAccRes] = await Promise.allSettled([
     api.get('/api/desktop/settings'),
     api.get('/api/played'),
     api.get('/api/favorites'),
     api.get('/api/enums'),
     api.get('/api/app/version'),
+    api.get('/api/vndb/account'),
   ]);
   if (settingsRes.status === 'fulfilled' && settingsRes.value) {
     Object.assign(state.settings, settingsRes.value);
@@ -185,8 +187,19 @@ export async function bootstrapState() {
     state.appVersion = verRes.value;
     if (verRes.value.lastCheck) state.appUpdate = verRes.value.lastCheck;
   }
+  if (vndbAccRes.status === 'fulfilled' && vndbAccRes.value) {
+    state.vndbAccount = vndbAccRes.value;
+  }
   state.desktopMode = desktopHost.available;
   emitState();
+}
+
+export async function refreshVndbAccount() {
+  try {
+    state.vndbAccount = await api.get('/api/vndb/account');
+    emitState();
+  } catch { /* ignore */ }
+  return state.vndbAccount;
 }
 
 export async function checkAppUpdate({ force = false } = {}) {
