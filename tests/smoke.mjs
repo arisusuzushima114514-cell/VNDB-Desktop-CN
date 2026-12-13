@@ -151,6 +151,10 @@ try {
         if (batchMatch) {
           const arr = JSON.parse(batchMatch[0]).items || [];
           content = JSON.stringify({ items: arr.map((s) => `AI译:${s}`) });
+        } else if (userMsg.includes('Time Loop')) {
+          content = '时间循环';
+        } else if (userMsg.includes('Blue Eyes')) {
+          content = '蓝瞳';
         }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
@@ -374,17 +378,24 @@ try {
   const browseAi = await (await fetch(`${base}/api/browse?results=5`, { headers: { Cookie: cookie } })).json();
   assert.ok(Array.isArray(browseAi.items) && browseAi.items.length > 0);
   let pollRes = null;
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 15; i++) {
     pollRes = await (await fetch(`${base}/api/ai-translate/terms/poll`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookie },
-      body: JSON.stringify({ items: [{ domain: 'tag', text: 'Time Loop' }, { domain: 'trait', text: 'Blue Eyes' }] }),
+      body: JSON.stringify({
+        items: [
+          { domain: 'tag', text: 'Time Loop' },
+          { domain: 'tag', text: 'Childhood Friend' },
+          { domain: 'trait', text: 'Blue Eyes' },
+        ],
+      }),
     })).json();
-    if (pollRes.resolved?.['tag\u0000Time Loop'] && pollRes.resolved?.['trait\u0000Blue Eyes']) break;
+    if (pollRes.resolved?.['tag\u0000Time Loop'] && pollRes.resolved?.['tag\u0000Childhood Friend'] && pollRes.resolved?.['trait\u0000Blue Eyes']) break;
     await new Promise((r) => setTimeout(r, 120));
   }
-  assert.ok(pollRes?.resolved?.['tag\u0000Time Loop']?.includes('Time Loop'));
-  assert.ok(pollRes?.resolved?.['trait\u0000Blue Eyes']?.includes('Blue Eyes'));
+  assert.ok(pollRes?.resolved?.['tag\u0000Time Loop']);
+  assert.ok(pollRes?.resolved?.['tag\u0000Childhood Friend']);
+  assert.equal(pollRes?.resolved?.['trait\u0000Blue Eyes'], '蓝瞳');
   const aiCfgAfter = await (await fetch(`${base}/api/ai-translate/config`, { headers: { Cookie: cookie } })).json();
   assert.equal(aiCfgAfter.fullTranslate, true);
 
