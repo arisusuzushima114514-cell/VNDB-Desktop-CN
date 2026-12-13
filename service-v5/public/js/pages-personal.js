@@ -6,7 +6,7 @@ import { api, state, desktopHost, hydrateImages, refreshPersonalMaps, refreshVnd
 import {
   esc, fmtRating, ratingTier, vnTitle, posterCard, listRowCard, wireCardContainer,
   renderVndbText, toast, openPlayedModal, openQuickAddPlayedModal, openFavoriteNoteModal, openVndbImportModal, openLightbox,
-  aiTermAttr, hydrateAiTerms,
+  aiTermAttr, hydrateAiTerms, renderPagerHtml, wirePager,
 } from './ui.js';
 
 function attachReadingDescription(host, { description, descriptionOriginal, descriptionTranslation }) {
@@ -754,11 +754,7 @@ export async function renderTags(app, query) {
             <div style="font-size:11.5px;color:var(--text-3)">${esc(t.original)} · ${esc(t.id)}</div>
           </a>`).join('')}
       </div>
-      <div class="pager">
-        <button class="btn" ${page <= 1 ? 'disabled' : ''} data-pg="${page - 1}">← 上一页</button>
-        <span class="pager-info">第 ${page} 页</span>
-        <button class="btn" ${!data.more ? 'disabled' : ''} data-pg="${page + 1}">下一页 →</button>
-      </div>
+      ${renderPagerHtml({ page, totalPages: data.count != null ? Math.max(1, Math.ceil(data.count / 60)) : null, more: !!data.more })}
     </div>`;
 
   app.querySelector('#tagForm').addEventListener('submit', (e) => {
@@ -766,9 +762,10 @@ export async function renderTags(app, query) {
     const fd = new FormData(e.currentTarget);
     desktopHost.navigate('#/tags?' + new URLSearchParams({ q: fd.get('q'), category: fd.get('category'), page: '1' }), app);
   });
-  app.querySelectorAll('[data-pg]').forEach((b) => b.addEventListener('click', () => {
-    desktopHost.navigate('#/tags?' + new URLSearchParams({ q, category, page: b.dataset.pg }), app);
-  }));
+  wirePager(app, {
+    totalPages: data.count != null ? Math.max(1, Math.ceil(data.count / 60)) : null,
+    onGo: (p) => desktopHost.navigate('#/tags?' + new URLSearchParams({ q, category, page: String(p) }), app),
+  });
   hydrateAiTerms(app);
 }
 
@@ -824,19 +821,16 @@ export async function renderProducers(app, query) {
             <div style="font-size:12px;color:var(--text-3);margin-top:3px">${esc(p.original || p.id)} · ${esc(p.type || '')} · ${esc(p.lang?.label || '')}</div>
           </a>`).join('')}
       </div>
-      <div class="pager">
-        <button class="btn" ${page <= 1 ? 'disabled' : ''} data-pg="${page - 1}">← 上一页</button>
-        <span class="pager-info">第 ${page} 页</span>
-        <button class="btn" ${!data.more ? 'disabled' : ''} data-pg="${page + 1}">下一页 →</button>
-      </div>
+      ${renderPagerHtml({ page, totalPages: data.count != null ? Math.max(1, Math.ceil(data.count / 30)) : null, more: !!data.more })}
     </div>`;
   app.querySelector('#prodForm').addEventListener('submit', (e) => {
     e.preventDefault();
     desktopHost.navigate('#/producers?' + new URLSearchParams({ q: new FormData(e.currentTarget).get('q'), page: '1' }), app);
   });
-  app.querySelectorAll('[data-pg]').forEach((b) => b.addEventListener('click', () => {
-    desktopHost.navigate('#/producers?' + new URLSearchParams({ q, page: b.dataset.pg }), app);
-  }));
+  wirePager(app, {
+    totalPages: data.count != null ? Math.max(1, Math.ceil(data.count / 30)) : null,
+    onGo: (p) => desktopHost.navigate('#/producers?' + new URLSearchParams({ q, page: String(p) }), app),
+  });
 }
 
 export async function renderProducerDetail(app, id) {
@@ -893,20 +887,17 @@ export async function renderCharacters(app, query) {
             </div>
           </a>`).join('')}
       </div>
-      <div class="pager">
-        <button class="btn" ${page <= 1 ? 'disabled' : ''} data-pg="${page - 1}">← 上一页</button>
-        <span class="pager-info">第 ${page} 页</span>
-        <button class="btn" ${!data.more ? 'disabled' : ''} data-pg="${page + 1}">下一页 →</button>
-      </div>
+      ${renderPagerHtml({ page, totalPages: data.count != null ? Math.max(1, Math.ceil(data.count / 24)) : null, more: !!data.more })}
     </div>`;
   hydrateImages(app);
   app.querySelector('#charForm').addEventListener('submit', (e) => {
     e.preventDefault();
     desktopHost.navigate('#/characters?' + new URLSearchParams({ q: new FormData(e.currentTarget).get('q'), page: '1' }), app);
   });
-  app.querySelectorAll('[data-pg]').forEach((b) => b.addEventListener('click', () => {
-    desktopHost.navigate('#/characters?' + new URLSearchParams({ q, page: b.dataset.pg }), app);
-  }));
+  wirePager(app, {
+    totalPages: data.count != null ? Math.max(1, Math.ceil(data.count / 24)) : null,
+    onGo: (p) => desktopHost.navigate('#/characters?' + new URLSearchParams({ q, page: String(p) }), app),
+  });
 }
 
 export async function renderCharacterDetail(app, id) {
@@ -983,19 +974,16 @@ export async function renderReleases(app, query) {
             <div style="font-size:12px;color:var(--text-3)">${r.minAge != null ? (r.minAge === 0 ? '全年龄' : r.minAge + '+') : ''}</div>
           </div>`).join('')}
       </div>
-      <div class="pager">
-        <button class="btn" ${page <= 1 ? 'disabled' : ''} data-pg="${page - 1}">← 上一页</button>
-        <span class="pager-info">第 ${page} 页</span>
-        <button class="btn" ${!data.more ? 'disabled' : ''} data-pg="${page + 1}">下一页 →</button>
-      </div>
+      ${renderPagerHtml({ page, totalPages: data.count != null ? Math.max(1, Math.ceil(data.count / 24)) : null, more: !!data.more })}
     </div>`;
   app.querySelector('#relForm').addEventListener('submit', (e) => {
     e.preventDefault();
     desktopHost.navigate('#/releases?' + new URLSearchParams({ q: new FormData(e.currentTarget).get('q'), page: '1' }), app);
   });
-  app.querySelectorAll('[data-pg]').forEach((b) => b.addEventListener('click', () => {
-    desktopHost.navigate('#/releases?' + new URLSearchParams({ q, page: b.dataset.pg }), app);
-  }));
+  wirePager(app, {
+    totalPages: data.count != null ? Math.max(1, Math.ceil(data.count / 24)) : null,
+    onGo: (p) => desktopHost.navigate('#/releases?' + new URLSearchParams({ q, page: String(p) }), app),
+  });
   hydrateAiTerms(app);
 }
 
@@ -1021,19 +1009,16 @@ export async function renderTraits(app, query) {
             <div style="font-size:11.5px;color:var(--text-3);margin-top:3px"><span${aiTermAttr('trait', t.groupName || '')}>${esc(t.groupName || '')}</span> · ${esc(t.original)}</div>
           </a>`).join('')}
       </div>
-      <div class="pager">
-        <button class="btn" ${page <= 1 ? 'disabled' : ''} data-pg="${page - 1}">← 上一页</button>
-        <span class="pager-info">第 ${page} 页</span>
-        <button class="btn" ${!data.more ? 'disabled' : ''} data-pg="${page + 1}">下一页 →</button>
-      </div>
+      ${renderPagerHtml({ page, totalPages: data.count != null ? Math.max(1, Math.ceil(data.count / 60)) : null, more: !!data.more })}
     </div>`;
   app.querySelector('#trForm').addEventListener('submit', (e) => {
     e.preventDefault();
     desktopHost.navigate('#/traits?' + new URLSearchParams({ q: new FormData(e.currentTarget).get('q'), page: '1' }), app);
   });
-  app.querySelectorAll('[data-pg]').forEach((b) => b.addEventListener('click', () => {
-    desktopHost.navigate('#/traits?' + new URLSearchParams({ q, page: b.dataset.pg }), app);
-  }));
+  wirePager(app, {
+    totalPages: data.count != null ? Math.max(1, Math.ceil(data.count / 60)) : null,
+    onGo: (p) => desktopHost.navigate('#/traits?' + new URLSearchParams({ q, page: String(p) }), app),
+  });
   hydrateAiTerms(app);
 }
 

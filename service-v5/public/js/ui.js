@@ -202,6 +202,49 @@ export function hydrateAiTerms(root) {
   aiPollTimers.set(root, setTimeout(step, 260));
 }
 
+export function renderPagerHtml({ page = 1, totalPages = null, more = false } = {}) {
+  const cur = Math.max(1, Number(page) || 1);
+  const max = totalPages != null && Number(totalPages) > 0 ? Math.max(1, Math.floor(Number(totalPages))) : null;
+  const info = max ? `第 ${cur} / ${max} 页` : `第 ${cur} 页`;
+  const disabledJump = max === 1 && cur === 1 && !more;
+  return `
+    <div class="pager" data-pager="1">
+      <button type="button" class="btn" ${cur <= 1 ? 'disabled' : ''} data-pager-go="${cur - 1}">← 上一页</button>
+      <span class="pager-info">${info}</span>
+      <button type="button" class="btn" ${!more ? 'disabled' : ''} data-pager-go="${cur + 1}">下一页 →</button>
+      <form class="pager-jump" data-pager-form="1">
+        <span>跳至</span>
+        <input type="number" class="input pager-input" data-pager-input="1" min="1" ${max ? `max="${max}"` : ''} value="${cur}" aria-label="输入目标页码" ${disabledJump ? 'disabled' : ''} />
+        <span>页</span>
+        <button type="submit" class="btn btn-sm" ${disabledJump ? 'disabled' : ''}>跳转</button>
+      </form>
+    </div>`;
+}
+
+export function wirePager(root, { totalPages = null, onGo } = {}) {
+  if (!root || typeof onGo !== 'function') return;
+  const max = totalPages != null && Number(totalPages) > 0 ? Math.max(1, Math.floor(Number(totalPages))) : null;
+  root.querySelectorAll('[data-pager-go]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = Math.max(1, Math.floor(Number(btn.dataset.pagerGo) || 1));
+      onGo(max ? Math.min(max, target) : target);
+    });
+  });
+  root.querySelectorAll('[data-pager-form]').forEach((form) => {
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const inp = form.querySelector('[data-pager-input]');
+      const raw = Number(inp?.value);
+      if (!Number.isFinite(raw) || raw < 1) {
+        toast('请输入有效的页码（从 1 开始）', 'err');
+        return;
+      }
+      const target = max ? Math.min(max, Math.max(1, Math.floor(raw))) : Math.max(1, Math.floor(raw));
+      onGo(target);
+    });
+  });
+}
+
 export function posterCard(vn, { rank = null, extraHtml = '' } = {}) {
   const id = vn.id || vn.vn;
   const title = vnTitle(vn);

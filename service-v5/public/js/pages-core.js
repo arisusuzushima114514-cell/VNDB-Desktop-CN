@@ -6,7 +6,7 @@ import { api, state, desktopHost, mediaUrl, hydrateImages, refreshPersonalMaps, 
 import {
   esc, fmtRating, ratingTier, fmtMinutes, vnTitle, vnOrigTitle, isAdultImage,
   posterCard, listRowCard, wireCardContainer, renderVndbText, toast, openLightbox, openPlayedModal,
-  aiTermAttr, hydrateAiTerms,
+  aiTermAttr, hydrateAiTerms, renderPagerHtml, wirePager,
 } from './ui.js';
 
 const paneTimers = new WeakMap();
@@ -231,11 +231,7 @@ export async function renderRank(app, query, { keepScroll = false } = {}) {
           : posterCard(vn, { rank: startRank + i + 1 })).join('')}
       </div>
 
-      <div class="pager">
-        <button class="btn" ${page <= 1 ? 'disabled' : ''} data-page="${page - 1}">← 上一页</button>
-        <span class="pager-info">第 ${page} / ${Math.max(1, data.totalPages || 1)} 页</span>
-        <button class="btn" ${!data.more ? 'disabled' : ''} data-page="${page + 1}">下一页 →</button>
-      </div>
+      ${renderPagerHtml({ page, totalPages: Math.max(1, data.totalPages || 1), more: !!data.more })}
     </div>`;
 
   app.querySelectorAll('[data-tab]').forEach((btn) => {
@@ -247,8 +243,9 @@ export async function renderRank(app, query, { keepScroll = false } = {}) {
       renderRank(app, query);
     });
   });
-  app.querySelectorAll('[data-page]').forEach((btn) => {
-    btn.addEventListener('click', () => { desktopHost.navigate(`#/rank?tab=${tabId}&page=${btn.dataset.page}`, app); });
+  wirePager(app, {
+    totalPages: Math.max(1, data.totalPages || 1),
+    onGo: (p) => desktopHost.navigate(`#/rank?tab=${tabId}&page=${p}`, app),
   });
   wireCardContainer(app, { onMutated: () => renderRank(app, query, { keepScroll: true }) });
   if (keepScroll && savedScroll > 0) requestAnimationFrame(() => { app.scrollTop = savedScroll; });
@@ -471,14 +468,11 @@ export async function renderDiscover(app, query, { keepScroll = false } = {}) {
       <div class="${state.settings.viewMode === 'list' ? 'list-stack' : 'poster-grid'}">
         ${items.map((vn) => state.settings.viewMode === 'list' ? listRowCard(vn) : posterCard(vn)).join('')}
       </div>
-      <div class="pager">
-        <button class="btn" ${page <= 1 ? 'disabled' : ''} data-pg="${page - 1}">← 上一页</button>
-        <span class="pager-info">第 ${page}${data.totalPages ? ' / ' + data.totalPages : ''} 页</span>
-        <button class="btn" ${!data.more ? 'disabled' : ''} data-pg="${page + 1}">下一页 →</button>
-      </div>`;
+      ${renderPagerHtml({ page, totalPages: data.totalPages || null, more: !!data.more })}`;
 
-    box.querySelectorAll('[data-pg]').forEach((b) => {
-      b.addEventListener('click', () => navWith({ page: b.dataset.pg }));
+    wirePager(box, {
+      totalPages: data.totalPages || null,
+      onGo: (p) => navWith({ page: p }),
     });
     wireCardContainer(box, { onMutated: () => renderDiscover(app, query, { keepScroll: true }) });
     if (keepScroll && savedScroll > 0) requestAnimationFrame(() => { app.scrollTop = savedScroll; });
