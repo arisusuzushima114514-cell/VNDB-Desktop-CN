@@ -12,11 +12,12 @@ const chinese = titles => primary(titles, t => /^zh-hans(?:-|$)/u.test(language(
   primary(titles, t => /^zh(?:-|$)/u.test(language(t)));
 
 export class ReadingLocalizer extends Localizer {
-  constructor(translator, { glossaryFile, catalogRow, tagsFile, tagLabelsFile } = {}) {
+  constructor(translator, { glossaryFile, catalogRow, tagsFile, tagLabelsFile, aiTranslator = null } = {}) {
     // The web localizer still projects versions, classification inputs, credits and links.
     // Its broad text collector cannot touch either the machine cache or the network here.
     super({ translateCached: () => ({ map: new Map(), missing: [] }) });
     this.reading = translator;
+    this.ai = aiTranslator;
     this.catalogRow = catalogRow || (() => null);
     this.tagLabelsFile = tagLabelsFile;
     this.tags = new ReadingTags({ tagsFile, tagLabelsFile });
@@ -68,18 +69,98 @@ export class ReadingLocalizer extends Localizer {
     return result;
   }
 
+  async #aiMap(list, domain = 'term') {
+    if (!this.ai || !this.ai.isFullTranslateEnabled() || !list.length) return new Map();
+    return this.ai.translateTerms(list, { domain });
+  }
+
+  async vnList(items) {
+    const rows = await super.vnList(items);
+    if (!this.ai?.isFullTranslateEnabled()) return rows;
+    const missingTitles = rows
+      .filter(r => r.title && r.title.titleSource === 'original' && clean(r.title.display))
+      .map(r => r.title.display);
+    const tMap = await this.#aiMap(missingTitles, 'title');
+    if (!tMap.size) return rows;
+    return rows.map(r => {
+      if (r.title?.titleSource === 'original' && tMap.has(r.title.display)) {
+        return { ...r, title: { ...r.title, display: tMap.get(r.title.display), translated: true, titleSource: 'ai' } };
+      }
+      return r;
+    });
+  }
+
   async vnDetail(vn) {
     const row = await super.vnDetail(vn);
     row.tags = row.tags.map(tag => ({ ...tag, ...this.tags.project(tag.id, tag.original) }));
     row.relations = await Promise.all(row.relations.map(async (relation, index) => {
       const variant = await this.titleOf(vn.relations[index]);
-      return { ...relation, title: variant.display, original: variant.original };
+      return { ...relation, title: variant.display, original: variant.original, titleSource: variant.titleSource };
     }));
+
+    if (this.ai?.isFullTranslateEnabled()) {
+      const untranslatedTags = row.tags.filter(t => t.nameSource === 'original' && clean(t.original)).map(t => t.original);
+      const untranslatedTitles = [];
+      if (row.title?.titleSource === 'original' && clean(row.title.display)) untranslatedTitles.push(row.title.display);
+      for (const r of row.relations) if (r.titleSource === 'original' && clean(r.title)) untranslatedTitles.push(r.title);
+      const untranslatedNotes = [];
+      for (const e of row.editions || []) if (clean(e.name)) untranslatedNotes.push(e.name);
+      for (const g of row.staff || []) for (const s of g.list || []) if (clean(s.note)) untranslatedNotes.push(s.note);
+      for (const v of row.va || []) if (clean(v.note)) untranslatedNotes.push(v.note);
+
+      const [tagMap, titleMap, noteMap] = await Promise.all([
+        this.#aiMap(untranslatedTags, 'tag'),
+        this.#aiMap(untranslatedTitles, 'title'),
+        this.#aiMap(untranslatedNotes, 'note'),
+      ]);
+
+      if (tagMap.size) {
+        row.tags = row.tags.map(t => (t.nameSource === 'original' && tagMap.has(t.original))
+          ? { ...t, name: tagMap.get(t.original), nameSource: 'ai' }
+          : t);
+      }
+      if (titleMap.size) {
+        if (row.title?.titleSource === 'original' && titleMap.has(row.title.display)) {
+          row.title = { ...row.title, display: titleMap.get(row.title.display), translated: true, titleSource: 'ai' };
+        }
+        row.relations = row.relations.map(r => (r.titleSource === 'original' && titleMap.has(r.title))
+          ? { ...r, title: titleMap.get(r.title) }
+          : r);
+      }
+      if (noteMap.size) {
+        row.editions = (row.editions || []).map(e => noteMap.has(e.name) ? { ...e, name: noteMap.get(e.name) } : e);
+        row.staff = (row.staff || []).map(g => ({
+          ...g,
+          list: (g.list || []).map(s => (s.note && noteMap.has(s.note)) ? { ...s, note: noteMap.get(s.note) } : s),
+        }));
+        row.va = (row.va || []).map(v => (v.note && noteMap.has(v.note)) ? { ...v, note: noteMap.get(v.note) } : v);
+      }
+    }
+
     const names = [row.title.display, row.title.original, row.title.alttitle,
       ...row.developers.flatMap(d => [d.name, d.original]),
       ...(vn.va || []).flatMap(v => [v.character?.name, v.character?.original]),
       ...(Array.isArray(vn.aliases) ? vn.aliases : [])];
     return this.description(row, vn.description, names);
+  }
+
+  async releaseList(items) {
+    const rows = await super.releaseList(items);
+    if (!this.ai?.isFullTranslateEnabled()) return rows;
+    const titles = [];
+    for (const r of rows) {
+      if (clean(r.title?.display)) titles.push(r.title.display);
+      for (const v of r.vns || []) if (clean(v.title?.display)) titles.push(v.title.display);
+    }
+    const tMap = await this.#aiMap(titles, 'title');
+    if (!tMap.size) return rows;
+    return rows.map(r => ({
+      ...r,
+      title: tMap.has(r.title?.display) ? { ...r.title, display: tMap.get(r.title.display), translated: true, titleSource: 'ai' } : r.title,
+      vns: (r.vns || []).map(v => tMap.has(v.title?.display)
+        ? { ...v, title: { ...v.title, display: tMap.get(v.title.display), translated: true, titleSource: 'ai' } }
+        : v),
+    }));
   }
 
   async producerList(items, { translateDescription = false } = {}) {
@@ -90,24 +171,75 @@ export class ReadingLocalizer extends Localizer {
 
   async characterList(items, { translateDescription = false } = {}) {
     const rows = await super.characterList(items);
+    if (this.ai?.isFullTranslateEnabled()) {
+      const titles = [];
+      for (const c of rows) for (const v of c.vns || []) if (clean(v.title?.display)) titles.push(v.title.display);
+      const tMap = await this.#aiMap(titles, 'title');
+      if (tMap.size) {
+        for (const c of rows) {
+          c.vns = (c.vns || []).map(v => tMap.has(v.title?.display)
+            ? { ...v, title: { ...v.title, display: tMap.get(v.title.display), translated: true, titleSource: 'ai' } }
+            : v);
+        }
+      }
+    }
     if (translateDescription) rows.forEach((row, i) => this.description(row, items[i].description, [row.name, row.original, ...row.aliases]));
     return rows;
   }
 
   async tagList(items, { withDescription = false, translateDescription = false } = {}) {
     const rows = await super.tagList(items, { withDescription });
-    return rows.map((row, i) => {
-      const detail = { ...row, ...this.tags.project(row.id, row.original) };
-      // Preserve the full definition verbatim when a curated summary is available.
-      return withDescription && translateDescription && !detail.definition ? this.description(detail, items[i].description) : detail;
+    const projected = rows.map(row => ({ ...row, ...this.tags.project(row.id, row.original) }));
+    const aiOn = Boolean(this.ai?.isFullTranslateEnabled());
+    if (aiOn) {
+      const untranslated = projected.filter(d => d.nameSource === 'original' && clean(d.original)).map(d => d.original);
+      const tagMap = await this.#aiMap(untranslated, 'tag');
+      if (tagMap.size) {
+        for (let i = 0; i < projected.length; i++) {
+          if (projected[i].nameSource === 'original' && tagMap.has(projected[i].original)) {
+            projected[i] = { ...projected[i], name: tagMap.get(projected[i].original), nameSource: 'ai' };
+          }
+        }
+      }
+    }
+    return projected.map((detail, i) => {
+      // Preserve curated summary; when external AI is active, also translate full description.
+      return withDescription && translateDescription && (aiOn || !detail.definition)
+        ? this.description(detail, items[i].description)
+        : detail;
     });
   }
 
   async traitList(items, { withDescription = false, translateDescription = false } = {}) {
     const rows = await super.traitList(items, { withDescription });
-    return rows.map((row, i) => {
-      const detail = { ...row, ...this.label('traits', row.original), groupName: this.label('terms', row.groupName).name };
-      return withDescription && translateDescription ? this.description(detail, items[i].description) : detail;
-    });
+    const projected = rows.map(row => ({
+      ...row,
+      ...this.label('traits', row.original),
+      groupName: this.label('terms', row.groupName).name,
+    }));
+    if (this.ai?.isFullTranslateEnabled()) {
+      const terms = [];
+      for (const d of projected) {
+        if (d.nameSource === 'original' && clean(d.original)) terms.push(d.original);
+        if (clean(d.groupName)) terms.push(d.groupName);
+      }
+      const trMap = await this.#aiMap(terms, 'trait');
+      if (trMap.size) {
+        for (let i = 0; i < projected.length; i++) {
+          const d = projected[i];
+          const nextName = (d.nameSource === 'original' && trMap.has(d.original)) ? trMap.get(d.original) : d.name;
+          const nextGroup = (d.groupName && trMap.has(d.groupName)) ? trMap.get(d.groupName) : d.groupName;
+          projected[i] = {
+            ...d,
+            name: nextName,
+            ...(nextName !== d.name ? { nameSource: 'ai' } : {}),
+            groupName: nextGroup,
+          };
+        }
+      }
+    }
+    return projected.map((detail, i) => (
+      withDescription && translateDescription ? this.description(detail, items[i].description) : detail
+    ));
   }
 }

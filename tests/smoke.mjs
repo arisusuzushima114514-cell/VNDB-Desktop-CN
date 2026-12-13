@@ -144,9 +144,17 @@ try {
         return;
       }
       if (req.method === 'POST' && u.pathname === '/v1/chat/completions') {
+        const reqBody = JSON.parse(bodyStr || '{}');
+        const userMsg = reqBody?.messages?.[1]?.content || '';
+        const batchMatch = /\{"items":\[[\s\S]*\]\}/.exec(userMsg);
+        let content = '<think>reasoning...</think>在宁静的海滨小镇，樱花树下的一次偶然邂逅彻底改变了他们的命运。';
+        if (batchMatch) {
+          const arr = JSON.parse(batchMatch[0]).items || [];
+          content = JSON.stringify({ items: arr.map((s) => `AI译:${s}`) });
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
-          choices: [{ message: { content: '<think>reasoning...</think>在宁静的海滨小镇，樱花树下的一次偶然邂逅彻底改变了他们的命运。' } }],
+          choices: [{ message: { content } }],
         }));
         return;
       }
@@ -361,6 +369,12 @@ try {
   })).json();
   assert.equal(testOpenAi.ok, true);
   assert.ok(testOpenAi.translated.includes('海滨小镇') && !testOpenAi.translated.includes('<think>'));
+
+  // Verify full-site AI translation covers local browse untranslated titles & caches them
+  const browseAi = await (await fetch(`${base}/api/browse?results=5`, { headers: { Cookie: cookie } })).json();
+  assert.ok(Array.isArray(browseAi.items) && browseAi.items.length > 0);
+  const aiCfgAfter = await (await fetch(`${base}/api/ai-translate/config`, { headers: { Cookie: cookie } })).json();
+  assert.equal(aiCfgAfter.fullTranslate, true);
 
   const testClaude = await (await fetch(`${base}/api/ai-translate/test`, {
     method: 'POST',

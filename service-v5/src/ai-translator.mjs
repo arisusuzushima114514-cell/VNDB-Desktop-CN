@@ -24,6 +24,28 @@ import { execFile } from 'node:child_process';
 
 const LOCAL_PROXY_PORTS = [7897, 7890, 10809, 10808, 1080, 1081, 2080];
 const UA = 'VNDB-Desktop-CN/1.4 (ai-translator)';
+const HAN_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/g;
+const KANA_RE = /[\u3040-\u309f\u30a0-\u30ff]/;
+const LETTER_RE = /[A-Za-z\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]/g;
+const MAX_TERM_CACHE_ENTRIES = 20000;
+const TERM_BATCH_SIZE = 35;
+
+function isAlreadyChinese(text) {
+  if (!text || typeof text !== 'string') return true;
+  if (KANA_RE.test(text)) return false;
+  const letters = (text.match(LETTER_RE) || []).length;
+  if (letters === 0) return true;
+  const han = (text.match(HAN_RE) || []).length;
+  return han / letters > 0.5;
+}
+
+const DOMAIN_PROMPTS = {
+  tag: '你是资深视觉小说（Galgame / VNDB）汉化词条编辑。请将输入的 VNDB 标签名准确、简洁地翻译成中文圈常用术语（如 Time Loop→时间循环、Childhood Friend→青梅竹马、Kinetic Novel→视觉小说/无选项、Multiple Endings→多结局、Tsundere→傲娇）。只输出简洁中文标签名，不要加括号解释。',
+  trait: '你是二次元角色属性词条编辑。请将输入的角色外貌/性格/身份属性名或分组名准确、简洁地翻译成中文常用词（如 Long Hair→长发、Blue Eyes→蓝瞳、Student Council President→学生会会长、Hair Ribbon→发带）。只输出简洁中文词。',
+  title: '你是视觉小说中文本地化译者。请将输入的外语作品标题或发售版本名自然流畅地翻译为简体中文（保留常见专有名词或经典译法）。只输出中文标题，不要加书名号或多余解释。',
+  note: '你是视觉小说资料库编辑。请将输入的制作人员备注、版本名或声优角色备注简洁准确地翻译为简体中文。只输出简洁中文。',
+  term: '你是视觉小说资料库本地化编辑。请将输入的外语短语简洁准确地翻译为简体中文。只输出中文结果。',
+};
 
 export const DEFAULT_SYSTEM_PROMPT = [
   '你是专业的视觉小说（Galgame / Visual Novel）中文本地化译者。',
@@ -450,8 +472,52 @@ function buildLangHint(from) {
 export class AiTranslator {
   constructor({ dataDir } = {}) {
     this.configFile = path.join(dataDir, 'ai-translate.json');
+    this.termCacheFile = path.join(dataDir, 'cache', 'ai-terms-v1.json');
+    this.termCache = new Map(); // 'domain\u0000text' -> zh
+    this.termInflight = new Map(); // key -> Promise<string|null>
+    this.termDirty = false;
     this.lastProxy = undefined;
     this.stats = { ok: 0, fail: 0, lastError: null, lastLatencyMs: null };
+    this.#loadTermCache();
+  }
+
+  #loadTermCache() {
+    try {
+      if (!fs.existsSync(this.termCacheFile)) return;
+      const raw = JSON.parse(fs.readFileSync(this.termCacheFile, 'utf8'));
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        for (const [k, v] of Object.entries(raw)) {
+          if (typeof v === 'string' && v.trim()) this.termCache.set(k, v);
+        }
+      }
+    } catch { /* ignore corrupt cache */ }
+  }
+
+  flush() {
+    if (!this.termDirty || !this.termCacheFile) return false;
+    try {
+      const obj = Object.create(null);
+      for (const [k, v] of this.termCache) obj[k] = v;
+      writeAtomicJson(this.termCacheFile, obj);
+      this.termDirty = false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  clearCache() {
+    const prev = this.termCache.size;
+    this.termCache.clear();
+    this.termDirty = false;
+    try { if (fs.existsSync(this.termCacheFile)) fs.unlinkSync(this.termCacheFile); } catch { /* ignore */ }
+    return prev;
+  }
+
+  isFullTranslateEnabled() {
+    if (!this.isActive()) return false;
+    const cfg = this.readRaw();
+    return cfg?.fullTranslate !== false;
   }
 
   readRaw() {
@@ -488,6 +554,8 @@ export class AiTranslator {
     return {
       enabled: raw.enabled === true,
       active: this.isActive(),
+      fullTranslate: raw.fullTranslate !== false,
+      termCacheSize: this.termCache.size,
       presetId: raw.presetId || 'deepseek',
       protocol,
       baseUrl: raw.baseUrl || '',
@@ -516,6 +584,7 @@ export class AiTranslator {
     const prev = this.readRaw() || {};
     const next = {
       enabled: typeof patch.enabled === 'boolean' ? patch.enabled : Boolean(prev.enabled),
+      fullTranslate: typeof patch.fullTranslate === 'boolean' ? patch.fullTranslate : (prev.fullTranslate !== false),
       presetId: typeof patch.presetId === 'string' ? patch.presetId.trim().slice(0, 40) : (prev.presetId || 'custom'),
       protocol: typeof patch.protocol === 'string' ? patch.protocol.trim().toLowerCase() : (prev.protocol || 'openai'),
       baseUrl: typeof patch.baseUrl === 'string' ? patch.baseUrl.trim() : (prev.baseUrl || ''),
@@ -630,7 +699,7 @@ export class AiTranslator {
   }
 
   /** 批量翻译核心方法，供 ReadingTranslator、Translator 及前端试翻共用。 */
-  async translateBatch(texts, from = 'auto', { override = null, singleLineUnits = false } = {}) {
+  async translateBatch(texts, from = 'auto', { override = null, singleLineUnits = false, systemPromptOverride = null } = {}) {
     const src = (Array.isArray(texts) ? texts : [texts]).map((t) => String(t ?? ''));
     if (!src.length) return [];
 
@@ -649,7 +718,7 @@ export class AiTranslator {
       if (cfg.protocol === 'deepl') {
         out = await this.#callDeepL(url, cfg, src, from);
       } else {
-        out = await this.#callLlm(url, cfg, src, from, { singleLineUnits });
+        out = await this.#callLlm(url, cfg, src, from, { singleLineUnits, systemPromptOverride });
       }
       if (!Array.isArray(out) || out.length !== src.length) {
         throw new Error('AI 翻译返回条数异常');
@@ -668,6 +737,89 @@ export class AiTranslator {
       this.stats.lastError = String(err?.message || err).slice(0, 160);
       throw err;
     }
+  }
+
+  /**
+   * 全站短文本 / 标签 / 角色属性 / 标题 / 备注批量翻译（带永久磁盘缓存与并发去重）。
+   * 未开启外部 AI 或出错时静默降级返回已命中缓存/空映射，绝不阻塞或打崩页面。
+   */
+  async translateTerms(texts, { domain = 'term', maxWaitMs = 15000 } = {}) {
+    const result = new Map();
+    if (!this.isFullTranslateEnabled()) return result;
+
+    const unique = [];
+    const seen = new Set();
+    for (const raw of texts || []) {
+      if (typeof raw !== 'string') continue;
+      const t = raw.trim();
+      if (!t || t.length < 2 || t.length > 260 || seen.has(t) || isAlreadyChinese(t)) continue;
+      seen.add(t);
+      unique.push(t);
+    }
+    if (!unique.length) return result;
+
+    const missing = [];
+    const waitList = [];
+    for (const t of unique) {
+      const k = domain + '\u0000' + t;
+      const hit = this.termCache.get(k);
+      if (hit !== undefined) {
+        result.set(t, hit);
+        continue;
+      }
+      const flying = this.termInflight.get(k);
+      if (flying) {
+        waitList.push(flying.then((v) => { if (v) result.set(t, v); }).catch(() => {}));
+        continue;
+      }
+      missing.push(t);
+    }
+
+    if (missing.length) {
+      const batches = [];
+      for (let i = 0; i < missing.length; i += TERM_BATCH_SIZE) {
+        batches.push(missing.slice(i, i + TERM_BATCH_SIZE));
+      }
+      const sysOverride = DOMAIN_PROMPTS[domain] || DOMAIN_PROMPTS.term;
+
+      for (const batch of batches) {
+        const batchPromise = this.translateBatch(batch, 'auto', {
+          singleLineUnits: true,
+          systemPromptOverride: sysOverride,
+        }).then((translated) => {
+          const map = new Map();
+          batch.forEach((orig, idx) => {
+            const zh = String(translated[idx] || '').trim();
+            if (zh && zh !== orig) {
+              const k = domain + '\u0000' + orig;
+              this.termCache.set(k, zh);
+              while (this.termCache.size > MAX_TERM_CACHE_ENTRIES) {
+                this.termCache.delete(this.termCache.keys().next().value);
+              }
+              this.termDirty = true;
+              map.set(orig, zh);
+            }
+          });
+          return map;
+        }).catch(() => new Map());
+
+        batch.forEach((orig) => {
+          const k = domain + '\u0000' + orig;
+          const p = batchPromise.then((m) => m.get(orig) || null);
+          this.termInflight.set(k, p);
+          p.finally(() => this.termInflight.delete(k));
+          waitList.push(p.then((v) => { if (v) result.set(orig, v); }).catch(() => {}));
+        });
+      }
+    }
+
+    if (waitList.length) {
+      await Promise.race([
+        Promise.all(waitList),
+        new Promise((resolve) => setTimeout(resolve, maxWaitMs)),
+      ]);
+    }
+    return result;
   }
 
   async #callDeepL(url, cfg, src, from) {
@@ -690,8 +842,8 @@ export class AiTranslator {
     return j.translations.map((t) => String(t?.text || ''));
   }
 
-  async #callLlm(url, cfg, src, from, { singleLineUnits = false } = {}) {
-    const sysBase = cfg.systemPrompt || DEFAULT_SYSTEM_PROMPT;
+  async #callLlm(url, cfg, src, from, { singleLineUnits = false, systemPromptOverride = null } = {}) {
+    const sysBase = systemPromptOverride || cfg.systemPrompt || DEFAULT_SYSTEM_PROMPT;
     const langHint = buildLangHint(from);
 
     let systemText;

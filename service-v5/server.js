@@ -228,6 +228,7 @@ fs.mkdirSync(path.join(DATA, 'cache'), { recursive: true });
 const transport = new Translator({ providerTimeoutMs: 5000, strictProviderResults: true });
 const reading = new ReadingTranslator({
   cacheFile: path.join(DATA, 'cache', 'native-reading-2.json'),
+  translateSpoilers: () => aiTranslator.isFullTranslateEnabled(),
   providers: [
     {
       name: '外部 AI',
@@ -288,15 +289,16 @@ const loc = new ReadingLocalizer(reading, {
   tagsFile: catalogUpdater.resolveFile('tags.json'),
   tagLabelsFile: path.join(ROOT, 'data', 'reading-tag-labels.json'),
   catalogRow: id => (catalogIndex ||= new Map(catalog().map(r => [r.id, r]))).get(id),
+  aiTranslator,
 });
 
 // 缓存定时落盘
-setInterval(() => { reading.flush(); compatibilityTranslator?.flush(); vndb.flush(); }, 20000).unref();
+setInterval(() => { reading.flush(); aiTranslator.flush(); compatibilityTranslator?.flush(); vndb.flush(); }, 20000).unref();
 let shuttingDown = false;
 const shutdown = () => {
   if (shuttingDown) return;
   shuttingDown = true;
-  const finish = () => { reading.flush(); compatibilityTranslator?.flush(); vndb.flush(); process.exit(0); };
+  const finish = () => { reading.flush(); aiTranslator.flush(); compatibilityTranslator?.flush(); vndb.flush(); process.exit(0); };
   const force = setTimeout(finish, 3000);
   force.unref();
   try { server.close(finish); } catch { finish(); }
@@ -814,7 +816,21 @@ const routes = {
   },
   'GET /api/desktop/settings': async () => loadDesktopSettings(),
   'POST /api/desktop/settings': async (ctx) => saveDesktopSettings(ctx.body || {}),
-  'GET /api/browse': async ctx => browseRows(catalog(), ctx.query),
+  'GET /api/browse': async (ctx) => {
+    const res = browseRows(catalog(), ctx.query);
+    if (aiTranslator.isFullTranslateEnabled() && Array.isArray(res?.items) && res.items.length) {
+      const missing = res.items
+        .filter((it) => it.title && !it.title.zhNative && it.title.titleSource !== 'catalog-zh' && it.title.display)
+        .map((it) => it.title.display);
+      const tMap = await aiTranslator.translateTerms(missing, { domain: 'title' });
+      if (tMap.size) {
+        res.items = res.items.map((it) => (it.title && tMap.has(it.title.display))
+          ? { ...it, title: { ...it.title, display: tMap.get(it.title.display), translated: true, titleSource: 'ai' } }
+          : it);
+      }
+    }
+    return res;
+  },
   'GET /api/health': async () => ({ ok: true, app: 'vndb-cn', desktopMode: DESKTOP_MODE, version: appUpdater.readLocalVersion(), features: ['favorites', 'media-proxy', 'desktop-settings', 'catalog-updater', 'app-updater', 'vndb-sync', 'ai-translator'], catalog: catalogUpdater.status({ vnCount: catalog().length }), translator: { ...transport.health(), ...reading.health(), aiActive: aiTranslator.isActive(), aiModel: aiTranslator.getConfigStatus().model || null, aiProtocol: aiTranslator.getConfigStatus().protocol }, vndb: vndb.health(), media: mediaProxy.health() }),
   'GET /api/app/version': async () => appUpdater.status(),
   'GET /api/app/check': async (ctx) => appUpdater.check({ force: ctx.query?.force === '1' || ctx.query?.force === 'true' }),
@@ -1172,12 +1188,37 @@ const routes = {
     const { items: picked, batch: currentBatch, hasMore } = recommendationBatch(ranked, R.vectorsById, { lambda, limit: n, batch });
     const elapsed = Date.now() - t0;
 
+    const cards = picked.map((p) => recoCard(p, explain(profile, p, R.vectorsById, R.playedVectors, R.tagDict)));
+    const topPos = topDims(profile, R.tagDict, 1, 18);
+    const topNeg = topDims(profile, R.tagDict, -1, 18);
+
+    if (aiTranslator.isFullTranslateEnabled()) {
+      const tagTexts = [];
+      const titleTexts = [];
+      for (const d of [...topPos, ...topNeg]) if (d.label) tagTexts.push(d.label);
+      for (const c of cards) {
+        if (!c.zhTitle && c.title) titleTexts.push(c.title);
+        for (const r of c.reasons?.positive || []) if (r.label) tagTexts.push(r.label);
+        for (const r of c.reasons?.negative || []) if (r.label) tagTexts.push(r.label);
+      }
+      const [tMap, titleMap] = await Promise.all([
+        aiTranslator.translateTerms(tagTexts, { domain: 'tag' }),
+        aiTranslator.translateTerms(titleTexts, { domain: 'title' }),
+      ]);
+      for (const d of [...topPos, ...topNeg]) if (tMap.has(d.label)) d.label = tMap.get(d.label);
+      for (const c of cards) {
+        if (!c.zhTitle && titleMap.has(c.title)) c.zhTitle = titleMap.get(c.title);
+        for (const r of c.reasons?.positive || []) if (tMap.has(r.label)) r.label = tMap.get(r.label);
+        for (const r of c.reasons?.negative || []) if (tMap.has(r.label)) r.label = tMap.get(r.label);
+      }
+    }
+
     return {
-      items: picked.map((p) => recoCard(p, explain(profile, p, R.vectorsById, R.playedVectors, R.tagDict))),
+      items: cards,
       profile: {
         ...profile.stats,
-        topPositive: topDims(profile, R.tagDict, 1, 18),
-        topNegative: topDims(profile, R.tagDict, -1, 18),
+        topPositive: topPos,
+        topNegative: topNeg,
       },
       meta: {
         catalogSize: R.stats.catalog,
@@ -1197,10 +1238,16 @@ const routes = {
   'GET /api/profile': async (ctx) => {
     const R = await getRecommender(ctx.query?.reload === '1');
     // 形状和 /api/recommend 里的 profile 保持一致（stats 摊平），前端 profilePanel 两种都能渲染
+    const topPos = topDims(R.profile, R.tagDict, 1, 40);
+    const topNeg = topDims(R.profile, R.tagDict, -1, 40);
+    if (aiTranslator.isFullTranslateEnabled()) {
+      const tMap = await aiTranslator.translateTerms([...topPos, ...topNeg].map((d) => d.label), { domain: 'tag' });
+      for (const d of [...topPos, ...topNeg]) if (tMap.has(d.label)) d.label = tMap.get(d.label);
+    }
     return {
       ...R.profile.stats,
-      topPositive: topDims(R.profile, R.tagDict, 1, 40),
-      topNegative: topDims(R.profile, R.tagDict, -1, 40),
+      topPositive: topPos,
+      topNegative: topNeg,
       catalogSize: R.stats.catalog,
       playedCount: R.stats.played,
       missingFromCatalog: R.stats.missingFromCatalog,
@@ -1347,8 +1394,9 @@ const routes = {
   'POST /api/ai-translate/models': async (ctx) => aiTranslator.listModels(ctx.body?.config || ctx.body || null),
   'POST /api/ai-translate/clear-cache': async () => {
     const readingCleared = reading.clearCache();
+    const termCleared = aiTranslator.clearCache();
     const legacyCleared = compatibilityTranslator ? compatibilityTranslator.clearCache() : 0;
-    return { ok: true, cleared: readingCleared + legacyCleared, readingCleared, legacyCleared };
+    return { ok: true, cleared: readingCleared + termCleared + legacyCleared, readingCleared, termCleared, legacyCleared };
   },
 
   /* ---------------------------------------------------------- VNDB 官网账号与 Ulist 同步 */

@@ -8,6 +8,81 @@ import {
   renderVndbText, toast, openPlayedModal, openQuickAddPlayedModal, openFavoriteNoteModal, openVndbImportModal, openLightbox,
 } from './ui.js';
 
+function attachReadingDescription(host, { description, descriptionOriginal, descriptionTranslation }) {
+  const bodyEl = host.querySelector('[data-reading-body]');
+  const statusEl = host.querySelector('[data-reading-status]');
+  const toggleBtn = host.querySelector('[data-reading-toggle]');
+  const retryBtn = host.querySelector('[data-reading-retry]');
+  if (!bodyEl) return;
+
+  let snap = descriptionTranslation || { state: 'original' };
+  let translatedText = description || descriptionOriginal || '';
+  let showOrig = false;
+
+  const paint = () => {
+    const raw = showOrig ? (descriptionOriginal || '') : (translatedText || descriptionOriginal || '');
+    bodyEl.innerHTML = renderVndbText(raw);
+    if (toggleBtn) {
+      toggleBtn.textContent = showOrig ? '查看译文' : '查看原文';
+      toggleBtn.hidden = !descriptionOriginal || snap.state !== 'ready';
+    }
+    if (retryBtn) {
+      retryBtn.hidden = snap.state !== 'unavailable';
+    }
+    if (statusEl) {
+      if (snap.state === 'pending') {
+        statusEl.textContent = state.aiTranslate?.active ? '正在使用外部 AI 翻译…' : '正在翻译简介…';
+        statusEl.hidden = false;
+      } else if (snap.state === 'ready') {
+        statusEl.textContent = state.aiTranslate?.active ? 'AI 已翻译' : '已翻译';
+        statusEl.hidden = false;
+      } else if (snap.state === 'unavailable') {
+        statusEl.textContent = '翻译暂不可用（显示原文）';
+        statusEl.hidden = false;
+      } else {
+        statusEl.hidden = true;
+      }
+    }
+  };
+
+  const poll = (ticket) => {
+    if (!ticket) return;
+    let ticks = 0;
+    const timer = setInterval(async () => {
+      if (!bodyEl.isConnected || ++ticks > 45) { clearInterval(timer); return; }
+      try {
+        const res = await api.post('/api/reading/status', { ticket });
+        snap = res;
+        if (res.state === 'ready' && res.value) {
+          translatedText = res.value;
+          paint();
+          clearInterval(timer);
+        } else if (res.state !== 'pending') {
+          paint();
+          clearInterval(timer);
+        }
+      } catch {
+        clearInterval(timer);
+      }
+    }, 900);
+  };
+
+  paint();
+  if (snap.state === 'pending' && snap.ticket) poll(snap.ticket);
+
+  toggleBtn?.addEventListener('click', () => { showOrig = !showOrig; paint(); });
+  retryBtn?.addEventListener('click', async () => {
+    if (!snap.ticket) return;
+    try {
+      const res = await api.post('/api/reading/retry', { ticket: snap.ticket });
+      snap = res;
+      if (res.state === 'ready' && res.value) translatedText = res.value;
+      paint();
+      if (res.state === 'pending' && res.ticket) poll(res.ticket);
+    } catch (err) { toast(err.message, 'err'); }
+  });
+}
+
 function downloadText(filename, text, mime = 'application/json;charset=utf-8') {
   const blob = new Blob([text], { type: mime });
   const url = URL.createObjectURL(blob);
@@ -711,11 +786,17 @@ export async function renderTagDetail(app, id) {
           <a class="btn btn-primary" href="#/vn?scope=vndb&tag=${esc(tag.id)}">在发现页筛选此标签 →</a>
         </div>
         ${tag.definition ? `<p style="margin:0 0 10px;color:var(--emerald);font-weight:600">${esc(tag.definition)}</p>` : ''}
-        <div class="prose">${renderVndbText(tag.description || tag.descriptionOriginal || '')}</div>
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+          <span class="chip" data-reading-status hidden></span>
+          <button type="button" class="btn btn-sm" data-reading-toggle hidden>查看原文</button>
+          <button type="button" class="btn btn-sm" data-reading-retry hidden>重试翻译</button>
+        </div>
+        <div class="prose" data-reading-body>${renderVndbText(tag.description || tag.descriptionOriginal || '')}</div>
       </div>
       <div class="section-head"><h3 class="section-title">该标签下高分作品</h3></div>
       <div class="poster-grid">${(tag.vns || []).map((vn) => posterCard(vn)).join('')}</div>
     </div>`;
+  attachReadingDescription(app, tag);
   wireCardContainer(app, { onMutated: () => renderTagDetail(app, id) });
 }
 
@@ -770,11 +851,18 @@ export async function renderProducerDetail(app, id) {
             <div class="section-sub">${esc(p.original || '')} · ${esc(p.type || '')} · ${esc(p.lang?.label || '')}</div>
           </div>
         </div>
-        ${p.description ? `<div class="prose">${renderVndbText(p.description)}</div>` : ''}
+        ${(p.description || p.descriptionOriginal) ? `
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+            <span class="chip" data-reading-status hidden></span>
+            <button type="button" class="btn btn-sm" data-reading-toggle hidden>查看原文</button>
+            <button type="button" class="btn btn-sm" data-reading-retry hidden>重试翻译</button>
+          </div>
+          <div class="prose" data-reading-body>${renderVndbText(p.description || p.descriptionOriginal || '')}</div>` : ''}
       </div>
       <div class="section-head"><h3 class="section-title">开发作品 (${(p.vns || []).length})</h3></div>
       <div class="poster-grid">${(p.vns || []).map((vn) => posterCard(vn)).join('')}</div>
     </div>`;
+  attachReadingDescription(app, p);
   wireCardContainer(app, { onMutated: () => renderProducerDetail(app, id) });
 }
 
@@ -840,7 +928,12 @@ export async function renderCharacterDetail(app, id) {
             ${c.height != null ? `<span class="chip">身高：${esc(c.height)}cm</span>` : ''}
             ${c.birthday ? `<span class="chip">生日：${c.birthday[0] || '?'}月${c.birthday[1] || '?'}日</span>` : ''}
           </div>
-          <div class="prose">${renderVndbText(c.description || c.descriptionOriginal || '')}</div>
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+            <span class="chip" data-reading-status hidden></span>
+            <button type="button" class="btn btn-sm" data-reading-toggle hidden>查看原文</button>
+            <button type="button" class="btn btn-sm" data-reading-retry hidden>重试翻译</button>
+          </div>
+          <div class="prose" data-reading-body>${renderVndbText(c.description || c.descriptionOriginal || '')}</div>
         </div>
       </div>
       ${(c.vns || []).length ? `
@@ -851,6 +944,7 @@ export async function renderCharacterDetail(app, id) {
           </div>
         </div>` : ''}
     </div>`;
+  attachReadingDescription(app, c);
   hydrateImages(app);
   app.querySelector('#charPic')?.addEventListener('click', () => {
     if (c.image?.url) openLightbox([{ url: c.image.url, caption: c.name }], 0);
@@ -949,7 +1043,12 @@ export async function renderTraitDetail(app, id) {
       <div class="panel">
         <h2 class="section-title">${esc(t.name)}</h2>
         <div class="section-sub" style="margin-bottom:10px">${esc(t.original)} · ${esc(t.groupName || '')}</div>
-        <div class="prose">${renderVndbText(t.description || t.descriptionOriginal || '')}</div>
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+          <span class="chip" data-reading-status hidden></span>
+          <button type="button" class="btn btn-sm" data-reading-toggle hidden>查看原文</button>
+          <button type="button" class="btn btn-sm" data-reading-retry hidden>重试翻译</button>
+        </div>
+        <div class="prose" data-reading-body>${renderVndbText(t.description || t.descriptionOriginal || '')}</div>
       </div>
       <div class="section-head"><h3 class="section-title">拥有该属性的角色</h3></div>
       <div class="char-grid">
@@ -960,6 +1059,7 @@ export async function renderTraitDetail(app, id) {
           </a>`).join('')}
       </div>
     </div>`;
+  attachReadingDescription(app, t);
   hydrateImages(app);
 }
 
@@ -2034,6 +2134,16 @@ export async function renderAiTranslate(app) {
           <label class="switch"><input type="checkbox" id="aiEnabled" ${cfg.enabled ? 'checked' : ''} /><span class="slider"></span></label>
         </div>
 
+        <div class="switch-row" style="padding-top:4px;margin-bottom:14px">
+          <div>
+            <div style="font-weight:700">全站全要素翻译（标签、角色属性、未译标题、发售版本、备注与剧透内文）</div>
+            <div style="font-size:12.5px;color:var(--text-3);margin-top:2px">
+              开启后除作品简介外，词典未收录的 VNDB 标签、角色属性、无中文名的作品/发售版本标题、制作备注、推荐理由标签与剧透块内文都会由 AI 批量翻译并永久缓存在本机（当前已缓存 ${cfg.termCacheSize ?? 0} 条词条）
+            </div>
+          </div>
+          <label class="switch"><input type="checkbox" id="aiFullTranslate" ${cfg.fullTranslate !== false ? 'checked' : ''} /><span class="slider"></span></label>
+        </div>
+
         <div style="font-size:12.5px;font-weight:700;color:var(--text-2);margin-bottom:8px">一键填入常用服务商模板（兼容绝大多数 AI 与中转站）：</div>
         <div id="aiPresetGrid" style="display:flex;flex-wrap:wrap;gap:7px">
           ${presets.map((p) => `
@@ -2146,6 +2256,7 @@ export async function renderAiTranslate(app) {
     </div>`;
 
   const enabledEl = app.querySelector('#aiEnabled');
+  const fullTranslateEl = app.querySelector('#aiFullTranslate');
   const protocolEl = app.querySelector('#aiProtocol');
   const baseUrlEl = app.querySelector('#aiBaseUrl');
   const apiKeyEl = app.querySelector('#aiApiKey');
@@ -2170,6 +2281,7 @@ export async function renderAiTranslate(app) {
 
   const collectForm = () => ({
     enabled: Boolean(enabledEl?.checked),
+    fullTranslate: fullTranslateEl ? Boolean(fullTranslateEl.checked) : true,
     presetId: selectedPresetId,
     protocol: protocolEl?.value || 'openai',
     baseUrl: (baseUrlEl?.value || '').trim(),
@@ -2224,6 +2336,15 @@ export async function renderAiTranslate(app) {
         toast('请先补全下方配置再点击「保存配置」：' + err.message, 'info', 4000);
       }
     }
+  });
+
+  fullTranslateEl?.addEventListener('change', async () => {
+    if (!cfg.baseUrl) return;
+    try {
+      await api.post('/api/ai-translate/config', { fullTranslate: fullTranslateEl.checked });
+      await refreshAiTranslate();
+      toast(fullTranslateEl.checked ? '已开启全站全要素 AI 翻译（标签/属性/标题/备注/剧透全覆盖）' : '已切换为仅 AI 翻译简介正文', 'ok', 3500);
+    } catch (err) { toast(err.message, 'err'); }
   });
 
   app.querySelector('#aiSaveBtn')?.addEventListener('click', async (e) => {

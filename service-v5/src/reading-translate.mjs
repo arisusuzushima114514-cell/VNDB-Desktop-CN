@@ -43,14 +43,15 @@ const BAD_OUTPUT = /[\[\]\r\n]|<\/?[a-z][^>]*>|(?:https?|ftp|file):\/\/|(?:javas
 const fromLanguage = value => ['en', 'ja', 'zh'].includes(value) ? value : 'auto';
 const escapeRx = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-function immutableParts(text) {
+function immutableParts(text, { translateSpoilers = false } = {}) {
   const pieces = [], frames = [];
   let cursor = 0;
   const pushText = end => {
     if (end > cursor) pieces.push({ text: text.slice(cursor, end), keep: frames.some(f => f.opaque) });
   };
   // Use the same VNDB token grammar and spoiler barriers as WPF. Hidden material,
-  // code and raw URLs never leave the process; their original bytes are retained.
+  // code and raw URLs never leave the process on native public APIs; when user's own
+  // external AI is active, spoiler prose can be translated while preserving [spoiler] tags.
   for (const match of text.matchAll(STRUCTURE)) {
     pushText(match.index);
     pieces.push({ text: match[0], keep: true });
@@ -59,7 +60,7 @@ function immutableParts(text) {
     const name = match[2].toLowerCase();
     if (!match[1]) {
       if (frames.length >= 47) return null;
-      frames.push({ name, opaque: name === 'spoiler' || name === 'code' || (name === 'url' && match[3] == null) });
+      frames.push({ name, opaque: (!translateSpoilers && name === 'spoiler') || name === 'code' || (name === 'url' && match[3] == null) });
     } else {
       for (let i = frames.length - 1; i >= 0; i--) {
         if (frames[i].name === name) { frames.length = i; break; }
@@ -145,13 +146,13 @@ function alreadyChinese(sample) {
   return han >= 6 && han >= letters.length * .90 && /[这這们們为為与與将將该該於于把吗嗎让讓]/u.test(sample);
 }
 
-export function planExcerpt(text, suppliedNames = [], from = 'auto') {
+export function planExcerpt(text, suppliedNames = [], from = 'auto', { translateSpoilers = false } = {}) {
   const names = protectNames(suppliedNames);
   from = fromLanguage(from);
   if (typeof text !== 'string' || !text.trim()) return { names, state: 'original' };
   if (text.length > MAX_TEXT) return { names, state: 'original', reason: 'size-limit' };
   if (/VNDB(?:KEEP|SPLIT)\d{2}X/i.test(text)) return { names, state: 'original', reason: 'unsupported' };
-  const parts = immutableParts(text)?.flatMap(p => p.keep ? [p] : protectParts(p.text, names));
+  const parts = immutableParts(text, { translateSpoilers })?.flatMap(p => p.keep ? [p] : protectParts(p.text, names));
   if (!parts) return { names, state: 'original', reason: 'unsupported' };
   const plain = parts.filter(p => !p.keep).map(p => p.masked.replace(MARKER, '')).join(' ');
   const language = from === 'auto' ? sourceLanguage(plain) : from;
@@ -196,13 +197,14 @@ function assemble(plan, raw, original) {
   return value === original || value.length > MAX_TEXT * 2 ? null : value;
 }
 
-const keyFor = (text, names, from) => createHash('sha256').update(JSON.stringify([VERSION, text, names, from])).digest('hex');
+const keyFor = (text, names, from, translateSpoilers = false) => createHash('sha256').update(JSON.stringify(translateSpoilers ? [VERSION, text, names, from, 'sp'] : [VERSION, text, names, from])).digest('hex');
 
 export class ReadingTranslator {
-  constructor({ cacheFile, providers = [], clock = Date.now } = {}) {
+  constructor({ cacheFile, providers = [], clock = Date.now, translateSpoilers = null } = {}) {
     this.cacheFile = cacheFile;
     this.providers = providers;
     this.clock = clock;
+    this.translateSpoilers = translateSpoilers;
     this.cache = new Map();
     this.byKey = new Map();
     this.tickets = new Map();
@@ -232,14 +234,15 @@ export class ReadingTranslator {
     if (typeof text !== 'string' || !text.trim()) return { state: 'original' };
     if (text.length > MAX_TEXT) return { state: 'original', reason: 'size-limit' };
     const names = protectNames(protect);
-    const id = keyFor(text, names, fromLanguage(from));
+    const sp = typeof this.translateSpoilers === 'function' ? Boolean(this.translateSpoilers()) : Boolean(this.translateSpoilers);
+    const id = keyFor(text, names, fromLanguage(from), sp);
     let item = this.byKey.get(id);
     if (item && this.clock() - item.at > TICKET_MS && item !== this.active) { this.forget(item); item = null; }
     if (item) {
       if (item.state === 'pending') { item.order = ++this.serial; item.at = this.clock(); }
       return this.snapshot(item);
     }
-    const plan = planExcerpt(text, names, from);
+    const plan = planExcerpt(text, names, from, { translateSpoilers: sp });
     if (plan.state === 'original') return { state: 'original', ...(plan.reason ? { reason: plan.reason } : {}) };
     const cached = this.cache.get(id);
     if (cached) {
