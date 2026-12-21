@@ -274,6 +274,27 @@ export class VndbUlistSync {
     return JSON.parse(res.text);
   }
 
+  /** 仅校验 VNDB API Token 并返回账号与权限信息（不覆盖本机主账号配置，供 QQ Bot 等多用户场景使用）。 */
+  async verifyToken(token) {
+    const cleanToken = String(token || '').trim().replace(/^Token\s+/i, '').trim();
+    if (cleanToken.length < 16 || cleanToken.length > 128) {
+      throw Object.assign(new Error('Token 长度格式不正确，请粘贴完整的 VNDB API Token'), { status: 400 });
+    }
+    const info = await this.kanaRequest('/authinfo', { method: 'GET', token: cleanToken, timeoutMs: 15000 });
+    if (!info || !info.id || !info.username) {
+      throw Object.assign(new Error('未能从 VNDB 验证该 Token'), { status: 502 });
+    }
+    const permissions = Array.isArray(info.permissions) ? info.permissions.map(String) : [];
+    return {
+      token: cleanToken,
+      userId: String(info.id),
+      username: String(info.username),
+      permissions,
+      canRead: permissions.includes('listread'),
+      canWrite: permissions.includes('listwrite'),
+    };
+  }
+
   /** 校验并保存 VNDB API Token，或更新同步偏好，或解除绑定。 */
   async configureAccount({ token, defaultSyncScore, disconnect } = {}) {
     if (disconnect === true) {
@@ -340,14 +361,18 @@ export class VndbUlistSync {
     }
   }
 
-  /** 拉取指定用户的完整 Ulist（自动翻页，优先附带本机绑定的同账号 Token 以读取私密项）。 */
-  async fetchUlist(userInput, { catalogIndex = null } = {}) {
+  /** 拉取指定用户的完整 Ulist（自动翻页，优先附带 overrideToken 或本机绑定的同账号 Token 以读取私密项）。 */
+  async fetchUlist(userInput, { catalogIndex = null, overrideToken = null, overrideUser = null } = {}) {
     this.sweepPreviewCache();
-    const user = await this.resolveUser(userInput);
+    const user = (overrideUser && overrideUser.id)
+      ? { id: String(overrideUser.id), username: String(overrideUser.username || overrideUser.id) }
+      : await this.resolveUser(userInput);
     const saved = this.readAccountRaw();
-    const useToken = saved?.token && saved.userId === user.id && Array.isArray(saved.permissions) && saved.permissions.includes('listread')
-      ? saved.token
-      : null;
+    const useToken = (typeof overrideToken === 'string' && overrideToken.trim())
+      ? overrideToken.trim()
+      : (saved?.token && saved.userId === user.id && Array.isArray(saved.permissions) && saved.permissions.includes('listread')
+        ? saved.token
+        : null);
 
     const rawItems = [];
     for (let page = 1; page <= MAX_PAGES; page++) {

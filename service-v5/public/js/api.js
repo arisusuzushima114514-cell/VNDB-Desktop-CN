@@ -20,6 +20,7 @@ export const state = {
   appUpdate: null,
   vndbAccount: null,
   aiTranslate: null,
+  qqBot: null,
   listeners: new Set(),
 };
 
@@ -170,7 +171,7 @@ export async function saveSettings(patch) {
 }
 
 export async function bootstrapState() {
-  const [settingsRes, playedRes, favRes, enumsRes, verRes, vndbAccRes, aiTransRes] = await Promise.allSettled([
+  const [settingsRes, playedRes, favRes, enumsRes, verRes, vndbAccRes, aiTransRes, qqBotRes] = await Promise.allSettled([
     api.get('/api/desktop/settings'),
     api.get('/api/played'),
     api.get('/api/favorites'),
@@ -178,6 +179,7 @@ export async function bootstrapState() {
     api.get('/api/app/version'),
     api.get('/api/vndb/account'),
     api.get('/api/ai-translate/config'),
+    api.get('/api/qq-bot/status'),
   ]);
   if (settingsRes.status === 'fulfilled' && settingsRes.value) {
     Object.assign(state.settings, settingsRes.value);
@@ -204,8 +206,19 @@ export async function bootstrapState() {
   if (aiTransRes.status === 'fulfilled' && aiTransRes.value) {
     state.aiTranslate = aiTransRes.value;
   }
+  if (qqBotRes.status === 'fulfilled' && qqBotRes.value) {
+    state.qqBot = qqBotRes.value;
+  }
   state.desktopMode = desktopHost.available;
   emitState();
+}
+
+export async function refreshQqBot() {
+  try {
+    state.qqBot = await api.get('/api/qq-bot/status');
+    emitState();
+  } catch { /* ignore */ }
+  return state.qqBot;
 }
 
 export async function refreshAiTranslate() {

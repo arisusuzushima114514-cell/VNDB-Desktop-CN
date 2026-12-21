@@ -455,6 +455,59 @@ try {
   assert.equal(b50Vndb.b35[0].rank, 'SSS+');
   console.log('[PASS] Galgame B50 objective rating engine (local & VNDB online source)');
 
+  // 8. QQ OneBot v11 Bridge (private token bind, group leak guard, /gal b50 offscreen render pipeline)
+  const qq0 = await (await fetch(`${base}/api/qq-bot/status`, { headers: { Cookie: cookie } })).json();
+  assert.equal(qq0.enabled, false);
+
+  const grpBlock = await (await fetch(`${base}/api/qq-bot/simulate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ text: '/gal token test-token-1234567890', qq: '88888', messageType: 'group' }),
+  })).json();
+  assert.ok(grpBlock.text.includes('请勿在群聊发送'));
+
+  const privBind = await (await fetch(`${base}/api/qq-bot/simulate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ text: '/gal token test-token-1234567890', qq: '88888', messageType: 'private' }),
+  })).json();
+  assert.ok(privBind.text.includes('TestPlayer'));
+
+  const qqAfterBind = await (await fetch(`${base}/api/qq-bot/status`, { headers: { Cookie: cookie } })).json();
+  assert.equal(qqAfterBind.bindingCount, 1);
+  assert.ok(!JSON.stringify(qqAfterBind).includes('test-token-1234567890'), 'must never leak raw QQ bound VNDB token');
+
+  // Simulate /gal b50 and fulfill its offscreen render job concurrently
+  const simPromise = fetch(`${base}/api/qq-bot/simulate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ text: '/gal b50 all', qq: '88888', messageType: 'group' }),
+  }).then((r) => r.json());
+  let pickedJob = null;
+  for (let i = 0; i < 20; i++) {
+    const pr = await (await fetch(`${base}/api/qq-bot/pending-render`, { headers: { Cookie: cookie } })).json();
+    if (pr.job) { pickedJob = pr.job; break; }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.ok(pickedJob && pickedJob.jobId && pickedJob.data?.b35?.length === 1);
+  await fetch(`${base}/api/qq-bot/render-result`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ jobId: pickedJob.jobId, pngBase64: 'data:image/png;base64,iVBORw0KGgo=' }),
+  });
+  const simDone = await simPromise;
+  assert.equal(simDone.ok, true);
+  assert.ok(simDone.imageDataUrl?.startsWith('data:image/png;base64,'));
+  assert.ok(simDone.text.includes('TestPlayer'));
+
+  const unb = await (await fetch(`${base}/api/qq-bot/simulate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ text: '/gal unbind', qq: '88888', messageType: 'private' }),
+  })).json();
+  assert.ok(unb.text.includes('解除'));
+  console.log('[PASS] QQ OneBot v11 bridge (group token guard, private bind, /gal b50 offscreen render & unbind)');
+
   const exitPromise = new Promise((resolve) => bridge.once('exit', (code) => resolve(code)));
   bridge.stdin.write('stop\n');
   assert.equal(await exitPromise, 0);

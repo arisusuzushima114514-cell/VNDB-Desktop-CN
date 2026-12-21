@@ -22,6 +22,7 @@ import { MediaProxy } from './src/media-proxy.mjs';
 import { VndbUlistSync } from './src/vndb-ulist.mjs';
 import { AiTranslator } from './src/ai-translator.mjs';
 import { buildB50 } from './src/b50.mjs';
+import { QqOneBotBridge } from './src/qq-bot.mjs';
 import { NativeKana } from './src/reading-kana.mjs';
 import { Translator } from './src/translate.js';
 import { ReadingLocalizer } from './src/reading-localize.mjs';
@@ -157,6 +158,13 @@ const appUpdater = new AppUpdater({
 });
 const vndbSync = new VndbUlistSync({ dataDir: DATA });
 const aiTranslator = new AiTranslator({ dataDir: DATA });
+const qqBot = new QqOneBotBridge({
+  dataDir: DATA,
+  vndbSync,
+  getCatalogIndex: () => (catalogIndex ||= new Map(catalog().map((r) => [r.id, r]))),
+  getLocalPlayed: () => loadPlayed(playedFile()).records || [],
+  getFavSet: () => new Set((loadFavorites(favoritesFile()).records || []).map((r) => r.vn)),
+});
 const PORT = Number(process.env.PORT ?? 8787);
 if (DESKTOP_MODE && (!DESKTOP_LAUNCH_NONCE || !/^[a-f0-9]{64}$/i.test(DESKTOP_LAUNCH_NONCE))) {
   console.error('[启动失败] 桌面启动握手凭据无效'); process.exit(1);
@@ -299,6 +307,7 @@ let shuttingDown = false;
 const shutdown = () => {
   if (shuttingDown) return;
   shuttingDown = true;
+  qqBot.shutdown();
   const finish = () => { reading.flush(); aiTranslator.flush(); compatibilityTranslator?.flush(); vndb.flush(); process.exit(0); };
   const force = setTimeout(finish, 3000);
   force.unref();
@@ -1450,6 +1459,19 @@ const routes = {
     return result;
   },
 
+  /* ---------------------------------------------------------- QQ 机器人（OneBot v11） */
+  'GET /api/qq-bot/status': async () => qqBot.getStatus(),
+  'POST /api/qq-bot/config': async (ctx) => qqBot.configure(ctx.body || {}),
+  'POST /api/qq-bot/reconnect': async () => {
+    qqBot.disconnect();
+    qqBot.connect();
+    return qqBot.getStatus();
+  },
+  'POST /api/qq-bot/unbind': async (ctx) => qqBot.unbindQQ(ctx.body?.qq),
+  'POST /api/qq-bot/simulate': async (ctx) => qqBot.simulate(ctx.body || {}),
+  'GET /api/qq-bot/pending-render': async () => ({ job: qqBot.takePendingRenderJob() }),
+  'POST /api/qq-bot/render-result': async (ctx) => qqBot.completeRenderJob(ctx.body?.jobId, ctx.body || {}),
+
   /* ---------------------------------------------------------- 外部 AI 翻译接入 */
   'GET /api/ai-translate/config': async () => aiTranslator.getConfigStatus(),
   'POST /api/ai-translate/config': async (ctx) => {
@@ -1928,6 +1950,7 @@ function bodyFor(req, pathname) {
   if (ct.includes('multipart/form-data')) return readMultipartFile(req, ct, MAX_IMPORT_REQUEST_BYTES);
   if (ct.includes('text/plain')) return readRawBody(req, MAX_IMPORT_REQUEST_BYTES)
     .then((text) => ({ __raw: text }));
+  if (pathname === '/api/qq-bot/render-result') return readBody(req, 12 * 1024 * 1024);
   return readBody(req);
 }
 

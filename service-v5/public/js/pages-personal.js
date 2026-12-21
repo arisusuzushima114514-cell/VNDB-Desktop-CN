@@ -2,7 +2,7 @@
  * 个人典藏与资料库视图：游玩档案、收藏夹、个性化推荐、标签/制作方/角色/发售/属性、整套备份迁移、偏好设置。
  */
 
-import { api, state, desktopHost, hydrateImages, refreshPersonalMaps, refreshVndbAccount, refreshAiTranslate, saveSettings, applyTheme, checkAppUpdate, performAppUpdate } from './api.js';
+import { api, state, desktopHost, hydrateImages, refreshPersonalMaps, refreshVndbAccount, refreshAiTranslate, refreshQqBot, saveSettings, applyTheme, checkAppUpdate, performAppUpdate } from './api.js';
 import {
   esc, fmtRating, ratingTier, vnTitle, posterCard, listRowCard, wireCardContainer,
   renderVndbText, toast, openPlayedModal, openQuickAddPlayedModal, openFavoriteNoteModal, openVndbImportModal, openLightbox,
@@ -2428,9 +2428,13 @@ export async function renderAiTranslate(app) {
 }
 
 /* ==========================================================================
-   9. Galgame B50 成绩图生成器 (#/b50)
+   9. Galgame B50 成绩图生成器 + QQ 机器人接入 (#/b50)
    ========================================================================== */
-export async function renderB50(app) {
+export async function renderB50(app, query = {}) {
+  if (query?.tab === 'qq') {
+    await renderQqBotTab(app);
+    return;
+  }
   desktopHost.setTitle('Galgame B50 成绩图', app);
   const defaultName = state.vndbAccount?.username || 'Galgame 玩家';
 
@@ -2464,6 +2468,11 @@ export async function renderB50(app) {
           <button type="button" class="btn accent-soft" id="b50CopyBtn" disabled>复制图片</button>
           <button type="button" class="btn" id="b50RefreshLiveBtn">同步今日官网分</button>
         </div>
+      </div>
+
+      <div class="tabs-bar">
+        <a class="tab-btn active" href="#/b50">🌈 B50 成绩图工坊</a>
+        <a class="tab-btn" href="#/b50?tab=qq">🤖 QQ 机器人接入（/gal b50）${state.qqBot?.connected ? ' · 已连' : ''}</a>
       </div>
 
       <!-- 配置面板 -->
@@ -2769,4 +2778,300 @@ export async function renderB50(app) {
   });
 
   await loadData();
+}
+
+async function renderQqBotTab(app) {
+  desktopHost.setTitle('QQ 机器人接入 · Galgame B50', app);
+  const st = await api.get('/api/qq-bot/status').catch(() => state.qqBot || { enabled: false, connected: false, config: {}, bindings: [], logs: [] });
+  if (st) state.qqBot = st;
+  const c = st.config || {};
+  const prefix = c.prefix || '/gal';
+  const badgeCls = st.connected ? 'emerald' : st.enabled ? 'gold' : '';
+  const badgeText = st.connected
+    ? `已连接小号${st.selfId ? ' QQ:' + st.selfId : ''}`
+    : st.connecting
+      ? '正在连接 OneBot…'
+      : st.enabled
+        ? '等待 NapCatQQ 连接'
+        : '未启用';
+
+  app.innerHTML = `
+    <div class="container" style="max-width:1020px">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">QQ 机器人接入（OneBot v11）</h2>
+          <div style="font-size:13px;color:var(--text-3);margin-top:4px">
+            对接本机 NapCatQQ / LLOneBot 登录的 QQ 小号：群聊或私聊发送 <code>${esc(prefix)} b50</code> 即可读取 VNDB 列表/Token 并自动回传高清 PRiSM B50 图
+          </div>
+        </div>
+        <span class="chip ${badgeCls}">${esc(badgeText)}</span>
+      </div>
+
+      <div class="tabs-bar">
+        <a class="tab-btn" href="#/b50">🌈 B50 成绩图工坊</a>
+        <a class="tab-btn active" href="#/b50?tab=qq">🤖 QQ 机器人接入（${esc(prefix)} b50）</a>
+      </div>
+
+      <!-- 面板 1：连接开关与参数 -->
+      <div class="panel">
+        <div class="switch-row" style="padding-top:0;margin-bottom:14px">
+          <div>
+            <div style="font-weight:700;font-size:15px">启用 QQ 机器人（OneBot v11 正向 WebSocket）</div>
+            <div style="font-size:12.5px;color:var(--text-3);margin-top:2px">
+              开启后本软件会自动连接 NapCatQQ / LLOneBot 暴露的 WebSocket 地址；挂机时可将本窗口最小化到托盘后台常驻
+            </div>
+          </div>
+          <label class="switch"><input type="checkbox" id="qqEnabled" ${st.enabled ? 'checked' : ''} /><span class="slider"></span></label>
+        </div>
+
+        ${st.lastError && st.enabled && !st.connected ? `
+          <div style="padding:10px 12px;border-radius:10px;background:rgba(244,63,94,0.10);border:1px solid rgba(244,63,94,0.32);color:var(--rose);font-size:12.5px;margin-bottom:12px">
+            连接提示：${esc(st.lastError)}
+          </div>` : ''}
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:12px">
+          <div class="field" style="margin:0">
+            <label>OneBot v11 WebSocket 地址</label>
+            <input type="text" id="qqWsUrl" class="input" value="${esc(c.wsUrl || 'ws://127.0.0.1:3001')}" placeholder="ws://127.0.0.1:3001" />
+          </div>
+          <div class="field" style="margin:0">
+            <label>Access Token（NapCatQQ 未设可留空）</label>
+            <div style="display:flex;gap:6px">
+              <input type="password" id="qqToken" class="input" style="flex:1" placeholder="${c.hasAccessToken ? `已保存 ${esc(c.accessTokenMasked || '')}（留空保持不变）` : '留空表示无 Token'}" autocomplete="off" />
+              ${c.hasAccessToken ? '<button type="button" class="btn btn-sm" id="qqClearTokenBtn">清空</button>' : ''}
+            </div>
+          </div>
+          <div class="field" style="margin:0">
+            <label>触发指令前缀</label>
+            <input type="text" id="qqPrefix" class="input" value="${esc(prefix)}" placeholder="/gal" />
+          </div>
+          <div class="field" style="margin:0">
+            <label>你的主 QQ 号（可选，未绑 Token 时读本机档案）</label>
+            <input type="text" id="qqOwner" class="input" value="${esc(c.ownerQQ || '')}" placeholder="例如 123456789（可留空）" />
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:12px">
+          <div class="field" style="margin:0">
+            <label>默认出图主题</label>
+            <select id="qqTheme" class="select">
+              <option value="prism" ${c.defaultTheme === 'prism' ? 'selected' : ''}>🌈 舞萌 PRiSM 彩虹</option>
+              <option value="obsidian" ${c.defaultTheme === 'obsidian' ? 'selected' : ''}>🌌 暗夜星海</option>
+              <option value="sakura" ${c.defaultTheme === 'sakura' ? 'selected' : ''}>🌸 樱花物语</option>
+            </select>
+          </div>
+          <div class="field" style="margin:0">
+            <label>默认分区模式</label>
+            <select id="qqSplit" class="select">
+              <option value="year" ${c.defaultSplitMode !== 'all' ? 'selected' : ''}>B35 历史 + B15 近一年</option>
+              <option value="all" ${c.defaultSplitMode === 'all' ? 'selected' : ''}>全历史 Top 50</option>
+            </select>
+          </div>
+          <div class="field" style="margin:0">
+            <label>单用户防刷冷却（秒）</label>
+            <input type="number" id="qqCooldown" class="input" min="0" max="300" value="${esc(c.cooldownSec ?? 10)}" />
+          </div>
+          <div class="field" style="margin:0">
+            <label>允许响应的群号（留空=所有群）</label>
+            <input type="text" id="qqGroups" class="input" value="${esc((c.allowGroups || []).join(', '))}" placeholder="逗号分隔，留空不限制" />
+          </div>
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-bottom:14px;font-size:12.5px;color:var(--text-2)">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+            <input type="checkbox" id="qqOwnerFallback" ${c.ownerUseLocalFallback !== false ? 'checked' : ''} style="accent-color:var(--accent)" />
+            主 QQ 号未单独绑定时，直接读取本软件本地游玩档案出图
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+            <input type="checkbox" id="qqBlurAdult" ${c.blurAdult ? 'checked' : ''} style="accent-color:var(--accent)" />
+            机器人发图时模糊露骨封面（群聊防和谐）
+          </label>
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+          <button type="button" class="btn btn-primary" id="qqSaveBtn">保存配置并应用</button>
+          <button type="button" class="btn" id="qqReconnectBtn" ${!st.enabled ? 'disabled' : ''}>立即重连</button>
+          <button type="button" class="btn" id="qqRefreshBtn">刷新状态与日志</button>
+          <span style="font-size:12.5px;color:var(--text-3);margin-left:auto">
+            已收指令 ${st.stats?.commands || 0} · 已出图 ${st.stats?.b50Sent || 0} · 绑定用户 ${st.bindingCount || 0}
+          </span>
+        </div>
+      </div>
+
+      <!-- 面板 2：一键模拟测试（无需先装 NapCatQQ 也能当场测试！） -->
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h3 class="panel-title">本地指令模拟器（实测 /gal b50 全链路出图）</h3>
+            <div style="font-size:12.5px;color:var(--text-3);margin-top:2px">还没装好 NapCatQQ 之前，可以直接在这里输入 QQ 指令测试绑定、查分与离屏渲染出图</div>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+          <select id="qqSimType" class="select" style="width:110px">
+            <option value="private">私聊模拟</option>
+            <option value="group">群聊模拟</option>
+          </select>
+          <input type="text" id="qqSimQQ" class="input" style="width:140px" value="${esc(c.ownerQQ || '10001')}" placeholder="模拟 QQ 号" />
+          <input type="text" id="qqSimText" class="input" style="flex:1;min-width:220px" value="${esc(`${prefix} b50 ${state.vndbAccount?.username || ''}`.trim())}" placeholder="输入指令，如 /gal b50 或 /gal help" />
+          <button type="button" class="btn btn-primary" id="qqSimBtn">模拟发送</button>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">
+          <button type="button" class="btn btn-sm" data-sim-cmd="${esc(prefix + ' help')}">${esc(prefix)} help</button>
+          <button type="button" class="btn btn-sm" data-sim-cmd="${esc(prefix + ' b50 ' + (state.vndbAccount?.username || 'wanhua111'))}">${esc(prefix)} b50 ${esc(state.vndbAccount?.username || 'wanhua111')}</button>
+          <button type="button" class="btn btn-sm" data-sim-cmd="${esc(prefix + ' b50 ' + (state.vndbAccount?.username || 'wanhua111') + ' 暗夜')}">${esc(prefix)} b50 … 暗夜</button>
+        </div>
+        <div id="qqSimOut" style="padding:12px 14px;border-radius:10px;background:var(--surface-2);border:1px solid var(--border);font-size:13px;color:var(--text-2);white-space:pre-wrap">
+          点击「模拟发送」查看机器人回复文字与离屏渲染出的 B50 图片…
+        </div>
+      </div>
+
+      <!-- 面板 3：已绑定 QQ 用户 & 最近日志 -->
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px">
+        <div class="panel" style="margin:0">
+          <div class="panel-head"><h3 class="panel-title">已绑定的 QQ 用户 (${st.bindingCount || 0})</h3></div>
+          ${(st.bindings || []).length ? `
+            <div style="display:flex;flex-direction:column;gap:6px;max-height:240px;overflow-y:auto">
+              ${st.bindings.map((b) => `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:8px;background:var(--surface-2);font-size:12.5px">
+                  <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                    <strong>QQ ${esc(b.qq)}</strong> → ${esc(b.username || b.userId)}
+                    ${b.canRead ? '<span class="chip emerald" style="font-size:10.5px;padding:1px 6px;margin-left:4px">私密Token</span>' : '<span class="chip" style="font-size:10.5px;padding:1px 6px;margin-left:4px">公开</span>'}
+                  </span>
+                  <button type="button" class="btn btn-sm btn-danger" data-qq-unbind="${esc(b.qq)}">解绑</button>
+                </div>`).join('')}
+            </div>` : '<div style="color:var(--text-3);font-size:12.5px">暂无 QQ 绑定记录。群友私聊小号发送 <code>/gal token &lt;Token&gt;</code> 或群聊发送 <code>/gal bind &lt;用户名&gt;</code> 后会显示在这里。</div>'}
+        </div>
+
+        <div class="panel" style="margin:0">
+          <div class="panel-head"><h3 class="panel-title">最近运行日志</h3></div>
+          ${(st.logs || []).length ? `
+            <div style="display:flex;flex-direction:column;gap:5px;max-height:240px;overflow-y:auto;font-family:var(--mono);font-size:11.5px">
+              ${st.logs.map((l) => `
+                <div style="color:${l.level === 'err' ? 'var(--rose)' : l.level === 'ok' ? 'var(--emerald)' : l.level === 'warn' ? 'var(--gold)' : 'var(--text-2)'}">
+                  [${esc(l.at.slice(11, 19))}] ${esc(l.msg)}
+                </div>`).join('')}
+            </div>` : '<div style="color:var(--text-3);font-size:12.5px">暂无日志。</div>'}
+        </div>
+      </div>
+
+      <!-- 面板 4：NapCatQQ 3 步接入指南 -->
+      <div class="panel" style="margin-top:14px">
+        <div class="panel-head"><h3 class="panel-title">NapCatQQ 小号 3 步快速对接指南</h3></div>
+        <div style="font-size:13px;color:var(--text-2);line-height:1.85">
+          <strong>第 1 步</strong>：在本机安装并启动 <strong>NapCatQQ</strong>（或 LLOneBot），扫码登录你的 <strong>QQ 小号</strong>（请勿用主号）。<br/>
+          <strong>第 2 步</strong>：在 NapCatQQ 的 WebUI → <strong>网络配置</strong> 中新建一个 <strong>「WebSocket 服务器（正向 WS）」</strong>，监听 <code>127.0.0.1</code>、端口 <code>3001</code>（如设置了 Token，一并填到上方 Access Token 栏）。<br/>
+          <strong>第 3 步</strong>：打开上方 <strong>「启用 QQ 机器人」</strong> 开关点 <strong>「保存配置并应用」</strong>，看到右上角变绿显示 <code>已连接小号</code> 后，即可对着小号发送：<br/>
+          • 私聊小号发 <code>${esc(prefix)} token 你的VNDB_API_Token</code>（仅私聊允许，支持读取私密列表！）<br/>
+          • 群聊或私聊发 <code>${esc(prefix)} b50</code>（或 <code>${esc(prefix)} b50 用户名</code> / <code>${esc(prefix)} b50 all 暗夜</code>）即可自动回复高清 B50 成绩图！
+        </div>
+      </div>
+    </div>`;
+
+  let clearToken = false;
+  app.querySelector('#qqClearTokenBtn')?.addEventListener('click', () => {
+    clearToken = true;
+    const inp = app.querySelector('#qqToken');
+    if (inp) { inp.value = ''; inp.placeholder = '已标记清空，点保存后生效'; }
+    toast('已标记清空 Access Token，点保存后生效', 'info');
+  });
+
+  const collect = () => ({
+    enabled: Boolean(app.querySelector('#qqEnabled')?.checked),
+    wsUrl: (app.querySelector('#qqWsUrl')?.value || '').trim(),
+    accessToken: (app.querySelector('#qqToken')?.value || '').trim(),
+    clearAccessToken: clearToken,
+    prefix: (app.querySelector('#qqPrefix')?.value || '/gal').trim(),
+    ownerQQ: (app.querySelector('#qqOwner')?.value || '').trim(),
+    ownerUseLocalFallback: Boolean(app.querySelector('#qqOwnerFallback')?.checked),
+    allowGroups: (app.querySelector('#qqGroups')?.value || '').trim(),
+    defaultTheme: app.querySelector('#qqTheme')?.value || 'prism',
+    defaultSplitMode: app.querySelector('#qqSplit')?.value || 'year',
+    blurAdult: Boolean(app.querySelector('#qqBlurAdult')?.checked),
+    cooldownSec: Number(app.querySelector('#qqCooldown')?.value || 10),
+  });
+
+  app.querySelector('#qqSaveBtn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      await api.post('/api/qq-bot/config', collect());
+      clearToken = false;
+      await refreshQqBot();
+      toast('QQ 机器人配置已保存', 'ok');
+      setTimeout(() => renderQqBotTab(app), 600);
+    } catch (err) {
+      toast('保存失败：' + err.message, 'err', 4500);
+      btn.disabled = false;
+    }
+  });
+
+  app.querySelector('#qqEnabled')?.addEventListener('change', async () => {
+    try {
+      await api.post('/api/qq-bot/config', collect());
+      await refreshQqBot();
+      toast(app.querySelector('#qqEnabled').checked ? '已开启 QQ 机器人并开始连接…' : '已关闭 QQ 机器人', 'info');
+      setTimeout(() => renderQqBotTab(app), 700);
+    } catch (err) { toast(err.message, 'err'); }
+  });
+
+  app.querySelector('#qqReconnectBtn')?.addEventListener('click', async () => {
+    try {
+      await api.post('/api/qq-bot/reconnect', {});
+      toast('已触发重连 OneBot v11…', 'info');
+      setTimeout(() => renderQqBotTab(app), 900);
+    } catch (err) { toast(err.message, 'err'); }
+  });
+
+  app.querySelector('#qqRefreshBtn')?.addEventListener('click', () => renderQqBotTab(app));
+
+  app.querySelectorAll('[data-qq-unbind]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const qq = btn.dataset.qqUnbind;
+      if (!confirm(`确认解绑 QQ ${qq} 吗？`)) return;
+      try {
+        await api.post('/api/qq-bot/unbind', { qq });
+        toast(`已解绑 QQ ${qq}`, 'info');
+        renderQqBotTab(app);
+      } catch (err) { toast(err.message, 'err'); }
+    });
+  });
+
+  app.querySelectorAll('[data-sim-cmd]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const inp = app.querySelector('#qqSimText');
+      if (inp) inp.value = btn.dataset.simCmd;
+    });
+  });
+
+  app.querySelector('#qqSimBtn')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    const outEl = app.querySelector('#qqSimOut');
+    const text = (app.querySelector('#qqSimText')?.value || '').trim();
+    const qq = (app.querySelector('#qqSimQQ')?.value || '10001').trim();
+    const messageType = app.querySelector('#qqSimType')?.value || 'private';
+    if (!text) { toast('请输入模拟指令', 'err'); return; }
+
+    btn.disabled = true;
+    btn.textContent = '执行并渲染中…';
+    outEl.innerHTML = '正在执行机器人指令并调用离屏 Canvas 渲染高清 B50 图，请稍候…';
+    window.__qqSimActive = true;
+    const kickTimer = setInterval(() => { window.__pollQqRenderOnce?.(); }, 350);
+    try {
+      const res = await api.post('/api/qq-bot/simulate', { text, qq, messageType });
+      outEl.innerHTML = `
+        <div style="margin-bottom:${res.imageDataUrl ? '10px' : '0'};color:var(--text)">${esc(res.text || '（无文字回复）')}</div>
+        ${res.imageDataUrl ? `<img id="qqSimImg" src="${res.imageDataUrl}" style="width:100%;max-width:720px;border-radius:12px;display:block;cursor:zoom-in;border:1px solid var(--border)" />` : ''}`;
+      outEl.querySelector('#qqSimImg')?.addEventListener('click', () => {
+        openLightbox([{ url: res.imageDataUrl, caption: res.text || 'QQ Bot B50 模拟出图' }], 0);
+      });
+    } catch (err) {
+      outEl.textContent = '模拟失败：' + err.message;
+      toast('模拟失败：' + err.message, 'err', 4500);
+    } finally {
+      clearInterval(kickTimer);
+      window.__qqSimActive = false;
+      btn.disabled = false;
+      btn.textContent = '模拟发送';
+    }
+  });
 }

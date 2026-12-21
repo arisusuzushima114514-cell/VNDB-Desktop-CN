@@ -2,7 +2,7 @@
  * 前端主入口：浏览器式多标签页管理器、SPA 路由分发、全局快捷键、侧边栏/顶栏联动。
  */
 
-import { state, bootstrapState, onStateChange, desktopHost, registerTabController, saveSettings, applyTheme, checkAppUpdate, performAppUpdate } from './api.js';
+import { api, state, bootstrapState, onStateChange, desktopHost, registerTabController, saveSettings, applyTheme, checkAppUpdate, performAppUpdate } from './api.js';
 import { esc, initLightbox, toast, closeModal } from './ui.js';
 import { clearPageTimers, renderHome, renderRank, renderDiscover, renderVnDetail, renderSearch } from './pages-core.js';
 import {
@@ -131,7 +131,7 @@ async function renderIntoTab(tab, { keepState = false } = {}) {
     else if ((m = /^\/trait\/(i\d+)$/.exec(pathname))) await renderTraitDetail(tab.pane, m[1]);
     else if (pathname === '/vndb-sync') await renderVndbSync(tab.pane);
     else if (pathname === '/ai-translate') await renderAiTranslate(tab.pane);
-    else if (pathname === '/b50') await renderB50(tab.pane);
+    else if (pathname === '/b50') await renderB50(tab.pane, query);
     else if (pathname === '/transfer') await renderTransfer(tab.pane);
     else if (pathname === '/settings') await renderSettings(tab.pane);
     else await renderHome(tab.pane);
@@ -541,10 +541,46 @@ function initChrome() {
   });
 }
 
+let qqRenderBusy = false;
+async function pollQqRenderOnce() {
+  if (qqRenderBusy) return false;
+  qqRenderBusy = true;
+  try {
+    const res = await api.get('/api/qq-bot/pending-render');
+    const job = res?.job;
+    if (!job) return false;
+    try {
+      const { renderB50Canvas } = await import('./b50-canvas.js');
+      const off = document.createElement('canvas');
+      await renderB50Canvas(off, job.data, job.opts || {});
+      const pngBase64 = off.toDataURL('image/png');
+      await api.post('/api/qq-bot/render-result', { jobId: job.jobId, pngBase64 });
+    } catch (err) {
+      await api.post('/api/qq-bot/render-result', { jobId: job.jobId, error: err?.message || '离屏渲染失败' }).catch(() => {});
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    qqRenderBusy = false;
+  }
+}
+
+window.__pollQqRenderOnce = pollQqRenderOnce;
+
+function startQqRenderWorker() {
+  setInterval(() => {
+    if (state.qqBot?.enabled || window.__qqSimActive) {
+      void pollQqRenderOnce();
+    }
+  }, 1100);
+}
+
 (async function main() {
   initChrome();
   await bootstrapState();
   syncChrome();
+  startQqRenderWorker();
   appRoot.innerHTML = '';
   openTab(location.hash || '#/');
   // 启动 1.8 秒后在后台静默检查一次应用新版本，有新版本自动推送提醒，不阻塞首屏
