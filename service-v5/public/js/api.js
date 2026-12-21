@@ -149,14 +149,22 @@ export function applyTheme(theme) {
   state.settings.theme = t;
 }
 
+export function applyBlurAdult(enabled) {
+  document.documentElement.dataset.blurAdult = enabled ? '1' : '0';
+}
+
 export async function saveSettings(patch) {
   Object.assign(state.settings, patch);
   if (patch.theme) applyTheme(patch.theme);
+  if (typeof patch.blurAdult === 'boolean') applyBlurAdult(patch.blurAdult);
   desktopHost.syncSettings(state.settings);
   emitState();
   try {
     const saved = await api.post('/api/desktop/settings', patch);
-    if (saved && typeof saved === 'object') Object.assign(state.settings, saved);
+    if (saved && typeof saved === 'object') {
+      Object.assign(state.settings, saved);
+      if (typeof saved.blurAdult === 'boolean') applyBlurAdult(saved.blurAdult);
+    }
   } catch { /* ignore */ }
   return state.settings;
 }
@@ -176,6 +184,7 @@ export async function bootstrapState() {
     applyTheme(state.settings.theme);
     desktopHost.syncSettings(state.settings);
   }
+  applyBlurAdult(Boolean(state.settings.blurAdult));
   if (playedRes.status === 'fulfilled' && Array.isArray(playedRes.value?.records)) {
     state.playedMap = new Map(playedRes.value.records.map((r) => [r.vn, r]));
   }

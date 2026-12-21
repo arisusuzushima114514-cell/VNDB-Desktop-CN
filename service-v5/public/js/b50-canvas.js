@@ -125,13 +125,26 @@ function fitText(ctx, text, maxW) {
   return lo > 0 ? s.slice(0, lo) + '…' : '…';
 }
 
+const imgCache = new Map();
+
 function loadImg(src) {
   return new Promise((resolve) => {
     if (!src) { resolve(null); return; }
+    if (!src.startsWith('data:') && imgCache.has(src)) {
+      resolve(imgCache.get(src));
+      return;
+    }
     const img = new Image();
     img.crossOrigin = 'anonymous';
     const timer = setTimeout(() => resolve(null), 12000);
-    img.onload = () => { clearTimeout(timer); resolve(img); };
+    img.onload = () => {
+      clearTimeout(timer);
+      if (!src.startsWith('data:') && img.naturalWidth > 0) {
+        imgCache.set(src, img);
+        if (imgCache.size > 160) imgCache.delete(imgCache.keys().next().value);
+      }
+      resolve(img);
+    };
     img.onerror = () => { clearTimeout(timer); resolve(null); };
     img.src = src;
   });

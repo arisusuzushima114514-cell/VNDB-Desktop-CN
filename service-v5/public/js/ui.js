@@ -251,7 +251,7 @@ export function posterCard(vn, { rank = null, extraHtml = '' } = {}) {
   const orig = vnOrigTitle(vn);
   const imgUrl = typeof vn.image === 'string' ? vn.image : (vn.image?.thumbnail || vn.image?.url || '');
   const fullUrl = typeof vn.image === 'string' ? vn.image : (vn.image?.url || imgUrl);
-  const blur = state.settings.blurAdult && isAdultImage(vn.image, vn.classification);
+  const blur = isAdultImage(vn.image, vn.classification);
   const isFav = state.favMap.has(id);
   const played = state.playedMap.get(id);
   const dev = Array.isArray(vn.developers) && vn.developers.length
@@ -308,7 +308,7 @@ export function listRowCard(vn, { rank = null } = {}) {
   const orig = vnOrigTitle(vn);
   const imgUrl = typeof vn.image === 'string' ? vn.image : (vn.image?.thumbnail || vn.image?.url || '');
   const fullUrl = typeof vn.image === 'string' ? vn.image : (vn.image?.url || imgUrl);
-  const blur = state.settings.blurAdult && isAdultImage(vn.image, vn.classification);
+  const blur = isAdultImage(vn.image, vn.classification);
   const isFav = state.favMap.has(id);
   const played = state.playedMap.get(id);
   const devs = (vn.developers || []).map((d) => typeof d === 'string' ? d : d.name).filter(Boolean).slice(0, 2);

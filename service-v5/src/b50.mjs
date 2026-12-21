@@ -206,9 +206,8 @@ export function buildB50({
       || cat?.img
       || null;
     const isAdultImage = Boolean(
-      (live?.image && (live.image.sexual >= 1 || live.image.violence >= 1))
-      || (cat?.adult === true)
-      || (Array.isArray(cat?.tg) && cat.tg.some(([gid]) => gid === 'g23')),
+      (live?.image && (live.image.sexual >= 1 || live.image.violence >= 1.5))
+      || (raw?.image && typeof raw.image === 'object' && (raw.image.sexual >= 1 || raw.image.violence >= 1.5)),
     );
 
     const selfScore = (raw.score !== null && raw.score !== undefined && raw.score !== '' && Number.isFinite(Number(raw.score)))

@@ -967,8 +967,8 @@ button { cursor: pointer; }
 }
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 
-/* 成人图模糊保护 */
-.adult-blurred { filter: blur(18px) brightness(0.75) !important; transform: scale(1.12); }
+/* 成人图模糊保护（由 html[data-blur-adult="1"] 全局即时控制，开关秒生效于所有已打开标签页） */
+html[data-blur-adult="1"] .adult-blurred { filter: blur(18px) brightness(0.75) !important; transform: scale(1.12); }
 
 .poster-overlay-top {
   position: absolute;

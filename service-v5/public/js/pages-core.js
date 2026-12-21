@@ -529,7 +529,7 @@ export async function renderVnDetail(app, id, { keepScroll = false } = {}) {
 
   const coverUrl = vn.image?.url || vn.image?.thumbnail || '';
   const coverProxied = coverUrl ? mediaUrl(coverUrl) : '';
-  const coverBlur = state.settings.blurAdult && isAdultImage(vn.image);
+  const coverBlur = isAdultImage(vn.image);
   const isFav = state.favMap.has(id);
   const played = state.playedMap.get(id);
 
@@ -877,7 +877,7 @@ export async function renderVnDetail(app, id, { keepScroll = false } = {}) {
           </div>
           <div class="shot-grid">
             ${shots.map((s, idx) => {
-              const blur = state.settings.blurAdult && isAdultImage(s);
+              const blur = isAdultImage(s);
               return `
                 <div class="shot-item loading" data-shot="${idx}">
                   <img data-src="${esc(s.thumbnail || s.url)}" data-fallback="${esc(s.url)}" data-title="${esc(title)} 截图 ${idx + 1}" data-id="${esc(id)}" class="${blur ? 'adult-blurred' : ''}" loading="lazy" />

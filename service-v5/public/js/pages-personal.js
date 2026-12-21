@@ -2442,12 +2442,13 @@ export async function renderB50(app) {
     cardColorMode: 'rating',
     playerName: defaultName,
     subtitle: 'VNDB 视觉小说典藏馆 · 客观官方分 B50',
-    blurAdult: Boolean(state.settings.blurAdult),
+    blurAdult: false,
     avatarDataUrl: null,
     bgDataUrl: null,
   };
   let currentData = null;
   let rendering = false;
+  let pendingRedraw = false;
 
   app.innerHTML = `
     <div class="container" style="max-width:1180px">
@@ -2527,7 +2528,7 @@ export async function renderB50(app) {
           </div>
           <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--text-2);cursor:pointer">
             <input type="checkbox" id="b50BlurAdult" ${cfg.blurAdult ? 'checked' : ''} style="accent-color:var(--accent)" />
-            成人向封面安全模糊（发 B 站 / 群聊防和谐）
+            仅模糊 VNDB 标为露骨的封面（发 B 站 / 群聊防和谐）
           </label>
         </div>
       </div>
@@ -2592,11 +2593,16 @@ export async function renderB50(app) {
   };
 
   const redraw = async () => {
-    if (!currentData || rendering) return;
+    if (!currentData) return;
+    if (rendering) {
+      pendingRedraw = true;
+      return;
+    }
     rendering = true;
+    pendingRedraw = false;
     dlBtn.disabled = true;
     copyBtn.disabled = true;
-    canvasHint.textContent = '正在加载 50 张高清封面并渲染成绩图…';
+    canvasHint.textContent = '正在渲染高清成绩图…';
     try {
       const { width, height } = await renderB50Canvas(canvas, currentData, cfg);
       if (resChip) resChip.textContent = `${width} × ${height} PNG`;
@@ -2608,6 +2614,10 @@ export async function renderB50(app) {
       toast('绘制 B50 失败：' + err.message, 'err');
     } finally {
       rendering = false;
+      if (pendingRedraw) {
+        pendingRedraw = false;
+        void redraw();
+      }
     }
   };
 
