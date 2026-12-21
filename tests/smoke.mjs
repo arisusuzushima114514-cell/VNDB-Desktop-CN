@@ -234,7 +234,7 @@ try {
   const cookie = (loginRes.headers.get('set-cookie') || '').split(';')[0];
   assert.ok(cookie.startsWith('vndb_session='));
 
-  for (const p of ['/', '/styles.css', '/brand-icon.png', '/js/app.js', '/js/api.js', '/js/ui.js', '/js/pages-core.js', '/js/pages-personal.js']) {
+  for (const p of ['/', '/styles.css', '/brand-icon.png', '/js/app.js', '/js/api.js', '/js/ui.js', '/js/b50-canvas.js', '/js/pages-core.js', '/js/pages-personal.js']) {
     const r = await fetch(`${base}${p}`, { headers: { Cookie: cookie } });
     assert.equal(r.status, 200, `asset ${p} returned ${r.status}`);
   }
@@ -435,6 +435,25 @@ try {
   })).json();
   assert.equal(aiReset.active, false);
   console.log('[PASS] external AI translator (OpenAI/Claude/Gemini/DeepL + models + cache clear + native reset)');
+
+  // 7. Galgame B50 objective rating calculation (local + VNDB online source)
+  const b50Local = await (await fetch(`${base}/api/b50`, { headers: { Cookie: cookie } })).json();
+  assert.equal(b50Local.ok, true);
+  assert.ok(b50Local.summary.totalRating > 0);
+  assert.ok(b50Local.summary.frame && typeof b50Local.summary.frame.name === 'string');
+  assert.ok(b50Local.summary.dan && typeof b50Local.summary.dan.name === 'string');
+
+  const b50Vndb = await (await fetch(`${base}/api/b50`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ source: 'vndb', user: 'TestPlayer', splitMode: 'all' }),
+  })).json();
+  assert.equal(b50Vndb.ok, true);
+  assert.equal(b50Vndb.summary.source, 'vndb');
+  assert.equal(b50Vndb.b35.length, 1);
+  assert.equal(b50Vndb.b35[0].vn, 'v2002');
+  assert.equal(b50Vndb.b35[0].rank, 'SSS+');
+  console.log('[PASS] Galgame B50 objective rating engine (local & VNDB online source)');
 
   const exitPromise = new Promise((resolve) => bridge.once('exit', (code) => resolve(code)));
   bridge.stdin.write('stop\n');

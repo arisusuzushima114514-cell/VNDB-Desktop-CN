@@ -21,6 +21,7 @@ import { CatalogUpdater } from './src/catalog-updater.mjs';
 import { MediaProxy } from './src/media-proxy.mjs';
 import { VndbUlistSync } from './src/vndb-ulist.mjs';
 import { AiTranslator } from './src/ai-translator.mjs';
+import { buildB50 } from './src/b50.mjs';
 import { NativeKana } from './src/reading-kana.mjs';
 import { Translator } from './src/translate.js';
 import { ReadingLocalizer } from './src/reading-localize.mjs';
@@ -1375,6 +1376,78 @@ const routes = {
       }
     }
     return {ok:true,created:false,updated:result.updated,record:result.record,stats:result.doc.stats,count:result.doc.records.length, ...(vndbSyncRes ? { vndbSync: vndbSyncRes } : {})};
+  },
+
+  /* ---------------------------------------------------------- Galgame B50 成绩图数据 */
+  'GET /api/b50': async (ctx) => {
+    catalogIndex ||= new Map(catalog().map((r) => [r.id, r]));
+    const played = loadPlayed(playedFile()).records || [];
+    const favSet = new Set((loadFavorites(favoritesFile()).records || []).map((r) => r.vn));
+    const acc = vndbSync.getAccountStatus();
+    return buildB50({
+      records: played,
+      catalogIndex,
+      favSet,
+      splitMode: ctx.query?.splitMode === 'all' ? 'all' : 'year',
+      source: 'local',
+      playerName: acc?.username || '',
+    });
+  },
+  'POST /api/b50': async (ctx) => {
+    const b = ctx.body || {};
+    const source = b.source === 'vndb' ? 'vndb' : 'local';
+    const splitMode = b.splitMode === 'all' ? 'all' : 'year';
+    const refreshLive = b.refreshLive === true;
+    catalogIndex ||= new Map(catalog().map((r) => [r.id, r]));
+    const favSet = new Set((loadFavorites(favoritesFile()).records || []).map((r) => r.vn));
+
+    let records = [];
+    let playerName = '';
+    if (source === 'vndb') {
+      const fetched = await vndbSync.fetchUlist(b.user, { catalogIndex });
+      const cached = vndbSync.getCachedFetch(fetched.syncId);
+      const items = (cached?.items || []).filter((it) => it.isFinished || it.hasVote || it.isPlaying);
+      records = items.map((it) => ({
+        vn: it.vn,
+        title: it.title,
+        zhTitle: it.zhTitle,
+        released: it.released,
+        rating: it.rating,
+        votecount: it.votecount,
+        image: it.image,
+        score: it.score,
+        date: it.date,
+        notes: it.notes,
+        source: 'vndb-ulist',
+      }));
+      playerName = fetched.user?.username || String(b.user || '').trim();
+    } else {
+      records = loadPlayed(playedFile()).records || [];
+      playerName = vndbSync.getAccountStatus()?.username || '';
+    }
+
+    let liveMap = null;
+    if (refreshLive && records.length) {
+      // 先算出候选池，最多取前 60 部一次批量向 VNDB 官方 Kana API 刷新今日实时评分/票数/时长
+      const preliminary = buildB50({ records, catalogIndex, favSet, splitMode, source, playerName });
+      const ids = [...new Set([...preliminary.b35, ...preliminary.b15].map((x) => x.vn))].slice(0, 60);
+      if (ids.length) {
+        try {
+          const data = await vndb.post('vn', {
+            filters: ids.length === 1 ? ['id', '=', ids[0]] : ['or', ...ids.map((id) => ['id', '=', id])],
+            fields: 'id, rating, votecount, length_minutes, image.url, image.sexual, image.violence',
+            results: ids.length,
+          }, { ttl: 5 * 60 * 1000 });
+          if (Array.isArray(data?.results)) {
+            liveMap = new Map(data.results.map((r) => [r.id, r]));
+          }
+        } catch { /* 联网刷新失败时静默回退本地目录分 */ }
+      }
+    }
+
+    const result = buildB50({ records, catalogIndex, favSet, liveMap, splitMode, source, playerName });
+    result.summary.refreshedLive = Boolean(liveMap && liveMap.size);
+    return result;
   },
 
   /* ---------------------------------------------------------- 外部 AI 翻译接入 */

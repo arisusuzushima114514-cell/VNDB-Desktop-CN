@@ -8,6 +8,7 @@ import {
   renderVndbText, toast, openPlayedModal, openQuickAddPlayedModal, openFavoriteNoteModal, openVndbImportModal, openLightbox,
   aiTermAttr, hydrateAiTerms, renderPagerHtml, wirePager,
 } from './ui.js';
+import { renderB50Canvas } from './b50-canvas.js';
 
 function attachReadingDescription(host, { description, descriptionOriginal, descriptionTranslation }) {
   const bodyEl = host.querySelector('[data-reading-body]');
@@ -2424,4 +2425,338 @@ export async function renderAiTranslate(app) {
       renderAiTranslate(app);
     } catch (err) { toast(err.message, 'err'); }
   });
+}
+
+/* ==========================================================================
+   9. Galgame B50 成绩图生成器 (#/b50)
+   ========================================================================== */
+export async function renderB50(app) {
+  desktopHost.setTitle('Galgame B50 成绩图', app);
+  const defaultName = state.vndbAccount?.username || 'Galgame 玩家';
+
+  const cfg = {
+    source: 'local',
+    vndbUser: state.vndbAccount?.username || state.vndbAccount?.userId || '',
+    splitMode: 'year',
+    theme: 'prism',
+    cardColorMode: 'rating',
+    playerName: defaultName,
+    subtitle: 'VNDB 视觉小说典藏馆 · 客观官方分 B50',
+    blurAdult: Boolean(state.settings.blurAdult),
+    avatarDataUrl: null,
+    bgDataUrl: null,
+  };
+  let currentData = null;
+  let rendering = false;
+
+  app.innerHTML = `
+    <div class="container" style="max-width:1180px">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">Galgame B50 成绩图生成器</h2>
+          <div style="font-size:13px;color:var(--text-3);margin-top:4px">
+            致敬舞萌 maimai DX PRiSM B50：上方 B35 历史殿堂 + 下方 B15 最近一年，100% 客观 VNDB 官方分算分，自评仅作展示不掺水分
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-primary" id="b50DownloadBtn" disabled>下载高清 PNG</button>
+          <button type="button" class="btn accent-soft" id="b50CopyBtn" disabled>复制图片</button>
+          <button type="button" class="btn" id="b50RefreshLiveBtn">同步今日官网分</button>
+        </div>
+      </div>
+
+      <!-- 配置面板 -->
+      <div class="panel">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:12px">
+          <div class="field" style="margin:0">
+            <label>数据来源</label>
+            <div class="segmented" id="b50SourceSeg" style="width:100%">
+              <button type="button" class="active" data-src="local" style="flex:1">本地游玩档案</button>
+              <button type="button" data-src="vndb" style="flex:1">VNDB 官网账号</button>
+            </div>
+          </div>
+
+          <div class="field" style="margin:0">
+            <label>B35 / B15 分区规则</label>
+            <div class="segmented" id="b50SplitSeg" style="width:100%">
+              <button type="button" class="active" data-split="year" style="flex:1">历史35 + 近一年15</button>
+              <button type="button" data-split="all" style="flex:1">全历史 Top 50</button>
+            </div>
+          </div>
+
+          <div class="field" style="margin:0">
+            <label>背景主题皮肤</label>
+            <select id="b50Theme" class="select">
+              <option value="prism" selected>🌈 舞萌 PRiSM 极光彩虹（默认）</option>
+              <option value="obsidian">🌌 暗夜星海（深色）</option>
+              <option value="sakura">🌸 樱花物语（粉紫）</option>
+            </select>
+          </div>
+
+          <div class="field" style="margin:0">
+            <label>单张卡片颜色框规则</label>
+            <select id="b50CardColor" class="select">
+              <option value="rating" selected>按 VNDB 官方分档位（推荐）</option>
+              <option value="length">按作品时长体量（极短→极长）</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="b50VndbUserRow" hidden style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;padding:10px 12px;border-radius:10px;background:var(--surface-2)">
+          <input type="text" id="b50VndbUser" class="input" style="flex:1;min-width:220px" value="${esc(cfg.vndbUser)}" placeholder="输入任意 VNDB 用户名或 uID（如 wanhua111 / u12345）…" />
+          <button type="button" class="btn btn-primary" id="b50FetchVndbBtn">拉取官网列表生成 B50</button>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:12px">
+          <div class="field" style="margin:0">
+            <label>玩家昵称（显示在名片顶部）</label>
+            <input type="text" id="b50Nick" class="input" value="${esc(cfg.playerName)}" maxlength="32" />
+          </div>
+          <div class="field" style="margin:0">
+            <label>个性签名 / 副标题</label>
+            <input type="text" id="b50Sub" class="input" value="${esc(cfg.subtitle)}" maxlength="64" />
+          </div>
+        </div>
+
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding-top:4px">
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+            <label class="btn btn-sm" style="cursor:pointer">上传自定义背景<input type="file" id="b50BgFile" accept="image/*" hidden /></label>
+            <button type="button" class="btn btn-sm" id="b50ClearBg" hidden>清除背景</button>
+            <label class="btn btn-sm" style="cursor:pointer">上传自定义头像<input type="file" id="b50AvatarFile" accept="image/*" hidden /></label>
+            <button type="button" class="btn btn-sm" id="b50ClearAvatar" hidden>默认头像</button>
+          </div>
+          <label style="display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--text-2);cursor:pointer">
+            <input type="checkbox" id="b50BlurAdult" ${cfg.blurAdult ? 'checked' : ''} style="accent-color:var(--accent)" />
+            成人向封面安全模糊（发 B 站 / 群聊防和谐）
+          </label>
+        </div>
+      </div>
+
+      <!-- 实时数据摘要条 -->
+      <div class="panel" id="b50SummaryBar" style="padding:14px 18px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between">
+        <span style="color:var(--text-2);font-size:13px">正在汇总你的 B50 数据并绘制高清预览图…</span>
+      </div>
+
+      <!-- 高清预览画布 -->
+      <div class="panel" style="padding:16px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px">
+          <span style="font-size:13px;font-weight:700;color:var(--text-2)" id="b50CanvasHint">高清成绩图预览（点击图片可全屏放大查看）</span>
+          <span class="chip" id="b50ResChip">1640 × 2150 PNG</span>
+        </div>
+        <div id="b50Stage" style="position:relative;border-radius:14px;overflow:hidden;background:var(--surface-2);min-height:240px;display:flex;align-items:center;justify-content:center">
+          <canvas id="b50Canvas" style="width:100%;height:auto;display:block;cursor:zoom-in"></canvas>
+        </div>
+      </div>
+
+      <!-- 规则说明折叠卡 -->
+      <details class="panel" style="padding:14px 18px">
+        <summary style="cursor:pointer;font-weight:700;font-size:13.5px;color:var(--text-2)">查看 Galgame B50 客观算分与评分框规则（致敬 maimai DX）</summary>
+        <div style="margin-top:12px;font-size:12.5px;color:var(--text-2);line-height:1.75">
+          <p style="margin:0 0 8px"><strong>1. 100% 客观算分（防自刷水分、零时长歧视）</strong>：每部作品的单作 Rating 仅根据 <strong>VNDB 官方全网评分</strong> 平滑阶梯换算（6.0→210、7.0→260、7.5→285、8.0→305、8.5→322、9.0→338），短篇、中篇、长篇完全平权；你的<strong>个人自评与星级</strong>仅作卡片底部纯展示印记，绝不参与算分。</p>
+          <p style="margin:0 0 8px"><strong>2. B35 + B15 累加总分框</strong>：上方 B35 取历史游玩最高 35 部，下方 B15 取最近 365 天通关最高 15 部，50 格相加对应舞萌 12 档评分框：白(&lt;1000) → 蓝(1000) → 绿(2000) → 黄(4000) → 红(7000) → 紫(10000) → 铜(12000) → 银(13000) → <strong>金(14000)</strong> → <strong>白金(14500)</strong> → <strong>🌈 彩虹框(15000+)</strong> → <strong>🌈 极·彩虹框(16000+)</strong>。</p>
+          <p style="margin:0"><strong>3. 单张卡片配色与段位牌</strong>：默认按 VNDB 官方分客观分色（≥8.50 白底紫边 <code>SSS+</code> 殿堂神作、8.00–8.49 紫卡 <code>SSS</code>、7.50–7.99 红卡 <code>SS+</code>、7.00–7.49 黄卡 <code>SS</code>、&lt;7.00 绿卡）；你的<strong>生涯游玩总数</strong>独立显示为顶部金色「生涯段位牌」（初段 → 十段 → 真传 → 皆传 → 推土机神）。</p>
+        </div>
+      </details>
+    </div>`;
+
+  const canvas = app.querySelector('#b50Canvas');
+  const summaryBar = app.querySelector('#b50SummaryBar');
+  const canvasHint = app.querySelector('#b50CanvasHint');
+  const resChip = app.querySelector('#b50ResChip');
+  const dlBtn = app.querySelector('#b50DownloadBtn');
+  const copyBtn = app.querySelector('#b50CopyBtn');
+  const liveBtn = app.querySelector('#b50RefreshLiveBtn');
+  const vndbRow = app.querySelector('#b50VndbUserRow');
+  const vndbInput = app.querySelector('#b50VndbUser');
+  const nickInput = app.querySelector('#b50Nick');
+  const subInput = app.querySelector('#b50Sub');
+
+  const updateSummaryBar = (data) => {
+    const s = data.summary;
+    const f = s.frame;
+    const nextHint = f.next
+      ? `距离 <strong>${esc(f.next.name)} (${f.next.min.toLocaleString()})</strong> 还差 <strong>${f.next.delta}</strong> 分`
+      : '已达成最高 <strong>🌈 极·彩虹框</strong> 殿堂！';
+    summaryBar.innerHTML = `
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+        <span class="chip ${f.min >= 15000 ? 'emerald' : f.min >= 14000 ? 'gold' : 'active'}" style="font-size:13px;font-weight:800">
+          ${esc(f.name)} · ${s.totalRating.toLocaleString()}
+        </span>
+        <span class="chip">B35: ${s.b35Rating} (${s.b35Count}/35)</span>
+        <span class="chip">B15: ${s.b15Rating} (${s.b15Count}/15)</span>
+        <span class="chip gold">${esc(s.dan.name)} · 共 ${s.totalPlayed} 部</span>
+        ${s.avgOfficialRating10 != null ? `<span class="chip">B50 均分 ${s.avgOfficialRating10.toFixed(2)}</span>` : ''}
+        ${s.refreshedLive ? '<span class="chip emerald">已同步今日官网分</span>' : ''}
+      </div>
+      <div style="font-size:12.5px;color:var(--text-2)">${nextHint}</div>`;
+  };
+
+  const redraw = async () => {
+    if (!currentData || rendering) return;
+    rendering = true;
+    dlBtn.disabled = true;
+    copyBtn.disabled = true;
+    canvasHint.textContent = '正在加载 50 张高清封面并渲染成绩图…';
+    try {
+      const { width, height } = await renderB50Canvas(canvas, currentData, cfg);
+      if (resChip) resChip.textContent = `${width} × ${height} PNG`;
+      canvasHint.textContent = '高清成绩图已就绪（点击预览图可全屏放大查看）';
+      dlBtn.disabled = false;
+      copyBtn.disabled = false;
+    } catch (err) {
+      canvasHint.textContent = '绘制失败：' + err.message;
+      toast('绘制 B50 失败：' + err.message, 'err');
+    } finally {
+      rendering = false;
+    }
+  };
+
+  const loadData = async ({ refreshLive = false } = {}) => {
+    dlBtn.disabled = true;
+    copyBtn.disabled = true;
+    liveBtn.disabled = true;
+    summaryBar.innerHTML = `<span style="color:var(--text-2);font-size:13px">${refreshLive ? '正在向 VNDB 官网同步今日最新评分…' : cfg.source === 'vndb' ? `正在拉取 VNDB 账号「${esc(cfg.vndbUser)}」的列表…` : '正在读取本地游玩档案并计算 B50…'}</span>`;
+    try {
+      const payload = {
+        source: cfg.source,
+        splitMode: cfg.splitMode,
+        refreshLive,
+        ...(cfg.source === 'vndb' ? { user: cfg.vndbUser } : {}),
+      };
+      const data = await api.post('/api/b50', payload);
+      currentData = data;
+      if (cfg.source === 'vndb' && data.summary?.playerName) {
+        cfg.playerName = data.summary.playerName;
+        if (nickInput) nickInput.value = cfg.playerName;
+      }
+      updateSummaryBar(data);
+      if (refreshLive) toast('已同步今日最新 VNDB 官方评分！', 'ok');
+      await redraw();
+    } catch (err) {
+      summaryBar.innerHTML = `<span style="color:var(--rose);font-size:13px">加载失败：${esc(err.message)}</span>`;
+      toast('加载 B50 失败：' + err.message, 'err', 4500);
+    } finally {
+      liveBtn.disabled = false;
+    }
+  };
+
+  // 数据源切换
+  app.querySelectorAll('#b50SourceSeg button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      cfg.source = btn.dataset.src;
+      app.querySelectorAll('#b50SourceSeg button').forEach((b) => b.classList.toggle('active', b === btn));
+      vndbRow.hidden = cfg.source !== 'vndb';
+      if (cfg.source === 'local') {
+        cfg.playerName = state.vndbAccount?.username || 'Galgame 玩家';
+        if (nickInput) nickInput.value = cfg.playerName;
+        loadData();
+      } else if (cfg.vndbUser) {
+        loadData();
+      }
+    });
+  });
+
+  app.querySelector('#b50FetchVndbBtn')?.addEventListener('click', () => {
+    const u = (vndbInput?.value || '').trim();
+    if (!u) { toast('请先输入 VNDB 用户名或 uID', 'err'); return; }
+    cfg.vndbUser = u;
+    loadData();
+  });
+  vndbInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); app.querySelector('#b50FetchVndbBtn')?.click(); }
+  });
+
+  // 分区模式切换
+  app.querySelectorAll('#b50SplitSeg button').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      cfg.splitMode = btn.dataset.split;
+      app.querySelectorAll('#b50SplitSeg button').forEach((b) => b.classList.toggle('active', b === btn));
+      loadData();
+    });
+  });
+
+  // 外观选项即时重绘
+  app.querySelector('#b50Theme')?.addEventListener('change', (e) => { cfg.theme = e.target.value; redraw(); });
+  app.querySelector('#b50CardColor')?.addEventListener('change', (e) => { cfg.cardColorMode = e.target.value; redraw(); });
+  app.querySelector('#b50BlurAdult')?.addEventListener('change', (e) => { cfg.blurAdult = e.target.checked; redraw(); });
+
+  let textTimer = null;
+  const onTextEdit = () => {
+    cfg.playerName = nickInput?.value || '';
+    cfg.subtitle = subInput?.value || '';
+    clearTimeout(textTimer);
+    textTimer = setTimeout(redraw, 260);
+  };
+  nickInput?.addEventListener('input', onTextEdit);
+  subInput?.addEventListener('input', onTextEdit);
+
+  // 自定义背景 / 头像上传
+  const readDataUrl = (file) => new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(fr.result);
+    fr.onerror = () => reject(new Error('读取图片失败'));
+    fr.readAsDataURL(file);
+  });
+  const clearBgBtn = app.querySelector('#b50ClearBg');
+  const clearAvBtn = app.querySelector('#b50ClearAvatar');
+  app.querySelector('#b50BgFile')?.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    cfg.bgDataUrl = await readDataUrl(f);
+    if (clearBgBtn) clearBgBtn.hidden = false;
+    redraw();
+  });
+  clearBgBtn?.addEventListener('click', () => { cfg.bgDataUrl = null; clearBgBtn.hidden = true; redraw(); });
+
+  app.querySelector('#b50AvatarFile')?.addEventListener('change', async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    cfg.avatarDataUrl = await readDataUrl(f);
+    if (clearAvBtn) clearAvBtn.hidden = false;
+    redraw();
+  });
+  clearAvBtn?.addEventListener('click', () => { cfg.avatarDataUrl = null; clearAvBtn.hidden = true; redraw(); });
+
+  // 同步今日实时官网分
+  liveBtn?.addEventListener('click', () => loadData({ refreshLive: true }));
+
+  // 点击预览图放大查看
+  canvas?.addEventListener('click', () => {
+    if (!currentData || rendering) return;
+    try {
+      const url = canvas.toDataURL('image/png');
+      openLightbox([{ url, caption: `${cfg.playerName || 'Galgame'} 的 VNDB B50 成绩图（总分 ${currentData.summary.totalRating}）` }], 0);
+    } catch { /* ignore */ }
+  });
+
+  // 导出高清 PNG
+  dlBtn?.addEventListener('click', () => {
+    if (!currentData || rendering) return;
+    const safeName = (cfg.playerName || 'player').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 24);
+    const day = new Date().toISOString().slice(0, 10);
+    const a = document.createElement('a');
+    a.href = canvas.toDataURL('image/png');
+    a.download = `VNDB-B50-${safeName}-${day}.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast('已开始下载高清 Galgame B50 成绩图！', 'ok');
+  });
+
+  // 复制图片到剪贴板
+  copyBtn?.addEventListener('click', async () => {
+    if (!currentData || rendering) return;
+    try {
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!blob || !navigator.clipboard || typeof ClipboardItem === 'undefined') {
+        throw new Error('当前环境不支持直接复制图片，请点击「下载高清 PNG」');
+      }
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      toast('高清 B50 成绩图已复制到剪贴板，可直接粘贴发群！', 'ok', 3600);
+    } catch (err) {
+      toast(err.message || '复制失败，请直接下载 PNG', 'err', 4200);
+    }
+  });
+
+  await loadData();
 }
